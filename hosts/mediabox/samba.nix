@@ -6,7 +6,7 @@
   pkgs,
   ...
 }: {
-  options.mediabox.samba.photos.enable = lib.mkEnableOption "read-only Photos share (merged /srv/photos, see photos.nix); needs the vault disk";
+  options.mediabox.samba.photos.enable = lib.mkEnableOption "read-only Photos share (/srv/photos, see photos.nix)";
 
   config = {
     sops.secrets."samba-eugene-password".restartUnits = ["samba-eugene-passwd.service"];

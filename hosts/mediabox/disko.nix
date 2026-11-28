@@ -71,30 +71,32 @@
       };
     };
 
-    # Toshiba 1TB (ex-NUC): primary copy of the important data (photos, NUC archive, nightly
-    # service backups). Subvolumes so the vault-backup read-only snapshots work.
-    # Media stays on the backup HDD (@media, see config.nix): the 4 TB media-disk plan is shelved.
-    vault = {
+    # WD Red Plus 8TB: main drive (media + photos, docs/8tb-layout.md). Top level at /srv/main
+    # (snapshots live in /srv/main/.snapshots). @media = library + Transmission together:
+    # hardlinks need ONE subvolume. @photos = photos and home videos in one tree. Movies/TV have
+    # no backup by choice; photos are backed up to the 2TB (vault-backup.nix).
+    main = {
       type = "disk";
-      device = "/dev/disk/by-id/ata-TOSHIBA_MQ01ABD100_Z664S2D2S";
+      device = "/dev/disk/by-id/ata-WDC_WD80EFPX-68C4ZN0_WD-1F1KD0RU";
       content = {
         type = "gpt";
-        partitions.vault = {
+        partitions.main = {
           size = "100%";
           content = {
             type = "btrfs";
-            extraArgs = ["-f" "-L" "vault"];
-            mountpoint = "/srv/vault";
-            mountOptions = ["compress=zstd" "noatime" "nofail"];
+            extraArgs = ["-f" "-L" "main"];
+            mountpoint = "/srv/main";
+            mountOptions = ["compress=zstd:1" "noatime" "nofail"];
+            # Same paths the services used before, so plex/transmission/arr/samba don't change.
             subvolumes = let
-              opts = ["compress=zstd" "noatime" "nofail"];
+              opts = ["compress=zstd:1" "noatime" "nofail"];
             in {
-              "@photos" = {
-                mountpoint = "/srv/vault/photos";
+              "@media" = {
+                mountpoint = "/srv/media";
                 mountOptions = opts;
               };
-              "@nuc" = {
-                mountpoint = "/srv/vault/nuc";
+              "@photos" = {
+                mountpoint = "/srv/photos";
                 mountOptions = opts;
               };
             };

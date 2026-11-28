@@ -47,6 +47,18 @@
       # Tailscale address for outside access (CGNAT: no port forward possible)
       curl -fsS -X PUT -o /dev/null \
         "http://127.0.0.1:32400/:/prefs?HardwareAcceleratedCodecs=1&customConnections=http%3A%2F%2F100.117.219.75%3A32400&X-Plex-Token=$token"
+      # Music libraries (created once; the other libraries were made in the UI). Match by path.
+      sections=$(curl -fsS -H "X-Plex-Token: $token" http://127.0.0.1:32400/library/sections)
+      for lib in "Музыка|/mnt/MediaLibrary1TB/Media/Music" "Аудиокниги|/mnt/MediaLibrary1TB/Media/Audiobooks"; do
+        name=''${lib%%|*} dir=''${lib#*|}
+        grep -qF "path=\"$dir\"" <<<"$sections" && continue
+        curl -fsS -X POST -G -o /dev/null -H "X-Plex-Token: $token" \
+          --data-urlencode "name=$name" --data-urlencode "type=artist" \
+          --data-urlencode "agent=tv.plex.agents.music" --data-urlencode "scanner=Plex Music" \
+          --data-urlencode "language=ru-RU" --data-urlencode "location=$dir" \
+          http://127.0.0.1:32400/library/sections
+        echo "created Plex library $dir"
+      done
       echo "applied Plex settings"
     '';
   };
@@ -59,7 +71,10 @@
     options = ["bind" "nofail" "x-systemd.requires-mounts-for=/srv/media"];
   };
 
-  systemd.tmpfiles.rules = ["d /srv/media/Media 2775 root media -"];
+  systemd.tmpfiles.rules = [
+    "d /srv/media/Media 2775 root media -"
+    "d /srv/media/Media/Audiobooks 2775 root media -"
+  ];
 
   # Cutover rsync (run by hand): exclude Cache and Codecs.
 }

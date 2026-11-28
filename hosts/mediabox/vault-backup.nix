@@ -6,18 +6,19 @@
 }: let
   cfg = config.mediabox.vaultBackup;
 
-  # Why a script and not services.btrbk: both disks are plain top-level btrfs mounts
-  # (/srv/backup also holds @media), and the data is mirrored with rsync between two
-  # *different* filesystems. btrbk wants a subvolume layout on both sides and would need
-  # the vault disk reorganised first. A ~100 line script is easier to audit.
+  # Why a script and not services.btrbk: the photos go from one btrfs disk to another with
+  # rsync, and the 2TB also holds plain-dir service backups. A short script is easy to audit.
+  # Directions: photos 8TB -> 2TB (snapshotted on both sides, so a deletion on the 8TB can be
+  # recovered from the 2TB's history); service backups 2TB -> 8TB. Movies/TV: no backup.
   vault-backup = pkgs.writeShellApplication {
     name = "vault-backup";
     runtimeInputs = with pkgs; [coreutils util-linux btrfs-progs rsync findutils gawk gnugrep];
     text = ''
-      VAULT=/srv/vault
-      BACKUP=/srv/backup
-      VAULT_MIRROR="$BACKUP/vault-mirror"    # copy of $VAULT, lives on the HDD
-      SVC_MIRROR="$VAULT/backup-mirror"      # copy of the service backups, lives on the vault disk
+      MAIN=/srv/main                     # 8TB top level (snapshots in $MAIN/.snapshots)
+      BACKUP=/srv/backup                 # 2TB top level
+      PHOTOS=/srv/photos                 # subvolume @photos on the 8TB
+      PHOTO_MIRROR="$BACKUP/@photos"     # subvolume on the 2TB, created once by hand
+      SVC_MIRROR="$MAIN/backup-mirror"   # copy of the service backups, on the 8TB
       SVC_DIRS=(nuc vaultwarden arr postgres)
       KEEP_DAILY=${toString cfg.keepDaily}
       KEEP_WEEKLY=${toString cfg.keepWeekly}
@@ -29,12 +30,14 @@
 
       # Refuse to run unless both disks are really mounted btrfs (and are different
       # filesystems), so a missing disk never fills the other one or the root fs.
-      for m in "$VAULT" "$BACKUP"; do
+      for m in "$MAIN" "$BACKUP" "$PHOTOS"; do
         mountpoint -q "$m" || die "$m is not a mount point"
         [ "$(findmnt -no FSTYPE "$m")" = btrfs ] || die "$m is not btrfs"
       done
-      [ "$(findmnt -no UUID "$VAULT")" != "$(findmnt -no UUID "$BACKUP")" ] \
-        || die "$VAULT and $BACKUP are the same filesystem"
+      [ "$(findmnt -no UUID "$MAIN")" != "$(findmnt -no UUID "$BACKUP")" ] \
+        || die "$MAIN and $BACKUP are the same filesystem"
+      btrfs subvolume show "$PHOTO_MIRROR" >/dev/null 2>&1 \
+        || die "$PHOTO_MIRROR is not a subvolume (btrfs subvolume create $PHOTO_MIRROR)"
 
       size() { du -sb --one-file-system "$1" 2>/dev/null | cut -f1; }
 
@@ -84,22 +87,14 @@
         fi
       }
 
-      # 1. vault -> HDD: each top-level entry of the vault (except the mirror of the other
-      #    side and snapshots), snapshotted first when it is a subvolume.
-      for e in "$VAULT"/*; do
-        [ -e "$e" ] || continue
-        n=$(basename "$e")
-        [ "$n" = backup-mirror ] && continue
-        if [ -d "$e" ]; then
-          src=$(snapshot_of "$e" "$VAULT")
-          mirror "$src" "$VAULT_MIRROR/$n"
-          prune "$VAULT" "$n"
-        else
-          if [ "$DRY" = 1 ]; then echo "would copy file $e"; else rsync -aHAX "$e" "$VAULT_MIRROR/"; fi
-        fi
-      done
+      # 1. photos 8TB -> 2TB from a read-only snapshot, then snapshot the copy on the 2TB.
+      src=$(snapshot_of "$PHOTOS" "$MAIN")
+      mirror "$src" "$PHOTO_MIRROR"
+      prune "$MAIN" photos
+      snapshot_of "$PHOTO_MIRROR" "$BACKUP" >/dev/null
+      prune "$BACKUP" @photos
 
-      # 2. service backups on the HDD -> vault disk. Never @media, never vault-mirror.
+      # 2. service backups on the 2TB -> 8TB.
       for n in "''${SVC_DIRS[@]}"; do
         src=$(snapshot_of "$BACKUP/$n" "$BACKUP")
         mirror "$src" "$SVC_MIRROR/$n"
@@ -111,7 +106,7 @@
   };
 in {
   options.mediabox.vaultBackup = {
-    enable = lib.mkEnableOption "two-disk mirror of the important data (vault <-> backup HDD)";
+    enable = lib.mkEnableOption "photos 8TB -> 2TB and service backups 2TB -> 8TB, with snapshots";
     keepDaily = lib.mkOption {
       type = lib.types.int;
       default = 7;
@@ -130,7 +125,7 @@ in {
     environment.systemPackages = [vault-backup];
 
     systemd.services.vault-backup = {
-      description = "Mirror important data between /srv/vault and /srv/backup";
+      description = "Back up photos to the 2TB and service backups to the 8TB";
       startAt = cfg.startAt;
       unitConfig.OnFailure = "vault-backup-failed.service";
       serviceConfig = {

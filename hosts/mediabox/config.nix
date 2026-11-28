@@ -71,6 +71,7 @@
 
   # Boot
   boot.loader.systemd-boot.enable = true;
+  boot.loader.systemd-boot.memtest86.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
   hardware.facter.reportPath = ./facter.json;
 
@@ -86,22 +87,10 @@
   systemd.tmpfiles.rules = [
     "z /srv/backup 0755 root root -"
     "d /srv/backup/arr 0700 root root -"
-    "z /srv/vault 0755 root root -"
-    "z /srv/vault/photos 2775 root media -"
-    "z /srv/vault/nuc 0700 root root -"
   ];
 
-  # TEMPORARY (the 4 TB media-disk plan is shelved; media stays on the HDD): /srv/media is a btrfs
-  # subvolume @media on the backup HDD.
-  # The subvolume was created once by hand: `btrfs subvolume create /srv/backup/@media`.
-  # The NUC keeps its copy of the media meanwhile, so /srv/backup is not a backup of it.
-  # Remove this when the new media disk is added in disko.nix.
-  # Ownership: root for now; chown to the media user/group once Plex etc. exist.
-  fileSystems."/srv/media" = {
-    device = "/dev/disk/by-partlabel/disk-backup-backup";
-    fsType = "btrfs";
-    options = ["subvol=@media" "compress=zstd:1" "noatime" "nofail"];
-  };
+  # Photos 8TB -> 2TB @photos and service backups 2TB -> 8TB, nightly (vault-backup.nix).
+  mediabox.vaultBackup.enable = true;
 
   zramSwap.enable = true;
   services.fstrim.enable = true;
