@@ -1,0 +1,53 @@
+# arr-tools: rootless, allowlisted Radarr calls for agents running as eugene.
+# The daemon (own DynamicUser) holds the key; agents use the `arr-tools` CLI over a unix socket,
+# gated by SO_PEERCRED uid. Design: ~/migration/docs/arr-tools-design.md (slice 1: read-only Radarr).
+# Audit log: journalctl -u arr-tools.
+{
+  config,
+  pkgs,
+  ...
+}: let
+  arr-tools = pkgs.writers.writePython3Bin "arr-tools" {flakeIgnore = ["E501"];} (builtins.readFile ./arr-tools/arr_tools.py);
+in {
+  environment.systemPackages = [arr-tools];
+
+  # Declared by declarr.nix too; this only adds the restart.
+  sops.secrets."arr-radarr-apikey".restartUnits = ["arr-tools.service"];
+
+  systemd.services.arr-tools = {
+    description = "arr-tools: allowlisted Radarr calls over /run/arr-tools/sock";
+    wantedBy = ["multi-user.target"];
+    after = ["radarr.service"];
+    environment = {
+      ARR_TOOLS_USERS = "eugene";
+      RADARR_URL = "http://127.0.0.1:${toString config.services.radarr.settings.server.port}";
+    };
+    serviceConfig = {
+      ExecStart = "${arr-tools}/bin/arr-tools serve";
+      DynamicUser = true;
+      LoadCredential = ["radarr-apikey:${config.sops.secrets."arr-radarr-apikey".path}"];
+      RuntimeDirectory = "arr-tools";
+      RuntimeDirectoryMode = "0755";
+      Restart = "on-failure";
+      # Hardening: talks to localhost only, sees no homes, no privileges.
+      IPAddressDeny = "any";
+      IPAddressAllow = "localhost";
+      RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      NoNewPrivileges = true;
+      CapabilityBoundingSet = "";
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      LockPersonality = true;
+      RestrictNamespaces = true;
+      SystemCallFilter = ["@system-service"];
+    };
+  };
+
+  # Skill for agents on this box (ops, examples, what is refused).
+  home-manager.users.eugene.home.file.".claude/skills/arr-tools/SKILL.md".source = ./arr-tools/SKILL.md;
+}
