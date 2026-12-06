@@ -136,9 +136,9 @@ in {
     Defaults!NIXOS_REBUILD_AI timestamp_timeout=0
     Defaults!NIXOS_REBUILD_MANUAL pam_service=nixos-rebuild-manual
     Defaults!NIXOS_REBUILD_MANUAL timestamp_timeout=0
-    # Agent path: NOPASSWD so AI agents can apply config unattended (no touch).
-    # NOPASSWD skips PAM, so the nixos-rebuild-ai service above is unused but kept.
-    eugene ALL=(root) NOPASSWD: NIXOS_REBUILD_AI
+    # Agent path: PASSWD → the touch-only nixos-rebuild-ai PAM service, so every agent switch
+    # waits for a YubiKey tap (no password fallback).
+    eugene ALL=(root) PASSWD: NIXOS_REBUILD_AI
     eugene ALL=(root) PASSWD: NIXOS_REBUILD_MANUAL
   '';
 }

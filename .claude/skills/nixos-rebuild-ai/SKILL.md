@@ -68,7 +68,9 @@ Co-Authored-By trailer this way when one is required:
   per-host rebuild lock. Nothing was built or committed. Wait, then re-run:
   `until nix-rebuild-status -q; do sleep 15; done` (`nix-rebuild-status` alone
   prints `free` or who holds it).
-- `sudo: a password is required` → the NOPASSWD rule for
+- The switch waits for a **YubiKey tap** (sudo prints "Please touch the device."). Tell the
+  user to tap before or as you run it; with no tap it fails closed (no password fallback).
+- `sudo: a password is required` → the touch rule for
   `nixos-rebuild-ai-root` (`modules/nixosModules/yubikey.nix`) isn't active on
   the running system. Don't retry or look for another way to get root. Stop and
   give the user the exact command to run in their own terminal.
