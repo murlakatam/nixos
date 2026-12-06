@@ -1,4 +1,4 @@
-# Samba on mediabox (replaces the NUC's). LAN (enp3s0) + tailscale0 only.
+# Samba on mediabox (replaces the NUC's). LAN (lan0) + tailscale0 only.
 # Samba user "eugene" gets its password from sops (samba-eugene-password).
 {
   config,
@@ -22,7 +22,7 @@
           "map to guest" = "never";
           # No "bind interfaces only": smbd starts before tailscale0 has its IP and never binds it.
           # Access is limited by "hosts allow" (LAN, tailnet, localhost) plus the firewall instead,
-          # which also keeps out the global IPv6 addresses on enp3s0.
+          # which also keeps out the global IPv6 addresses on lan0.
           "hosts allow" = "192.168.0.0/24 100.64.0.0/10 fd7a:115c:a1e0::/48 127.0.0.1 ::1";
           "hosts deny" = "ALL";
           "disable netbios" = "yes"; # SMB over 445 only; discovery via wsdd/avahi
@@ -59,11 +59,11 @@
     services.samba-wsdd = {
       enable = true;
       openFirewall = false;
-      interface = "enp3s0";
+      interface = "lan0";
     };
 
     # tailscale0 is already trusted; open only on the LAN NIC.
-    networking.firewall.interfaces.enp3s0 = {
+    networking.firewall.interfaces.lan0 = {
       allowedTCPPorts = [445 5357]; # smb, wsdd
       allowedUDPPorts = [3702]; # wsdd
     };

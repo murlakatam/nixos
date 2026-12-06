@@ -40,7 +40,7 @@ in {
       };
     })
     {
-      # Indexer manager for Radarr/Sonarr. LAN only on enp3s0 (tailscale0 is trusted).
+      # Indexer manager for Radarr/Sonarr. LAN only on lan0 (tailscale0 is trusted).
       # Auth: if "Enabled" shows no first-run user setup (as with radarr/sonarr), bootstrap once with
       # DisabledForLocalAddresses, create the admin, then flip back to Enabled. Don't leave it disabled.
       services.prowlarr = {
@@ -80,7 +80,7 @@ in {
         "172.67.182.196" = ["rutracker.org"];
       };
 
-      networking.firewall.interfaces.enp3s0.allowedTCPPorts = [9696];
+      networking.firewall.interfaces.lan0.allowedTCPPorts = [9696];
     }
   ];
 }

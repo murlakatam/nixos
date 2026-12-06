@@ -167,7 +167,20 @@
     nvidiaPersistenced = true;
   };
 
-  # Networking: Wi-Fi (wlp2s0) via NetworkManager profile, ethernet (enp3s0) via DHCP
+  # Fixed NIC names by permanent MAC: PCI-path names (enp3s0/wlp2s0) shifted when a PCIe SATA
+  # card was added, and the NM profiles and firewall rules stopped matching (box left offline).
+  systemd.network.links = {
+    "10-lan0" = {
+      matchConfig.PermanentMACAddress = "10:e7:c6:15:33:68";
+      linkConfig.Name = "lan0";
+    };
+    "10-wifi0" = {
+      matchConfig.PermanentMACAddress = "fc:01:7c:32:1c:7d";
+      linkConfig.Name = "wifi0";
+    };
+  };
+
+  # Networking: Wi-Fi (wifi0) via NetworkManager profile, ethernet (lan0) via DHCP
   networking.networkmanager = {
     enable = true;
     wifi.powersave = false;
@@ -178,7 +191,7 @@
         connection = {
           id = "ethernet";
           type = "ethernet";
-          interface-name = "enp3s0";
+          interface-name = "lan0";
           autoconnect = true;
         };
         ipv4.method = "auto";
@@ -188,7 +201,7 @@
         connection = {
           id = "wifi";
           type = "wifi";
-          interface-name = "wlp2s0";
+          interface-name = "wifi0";
           autoconnect = false;
         };
         wifi = {

@@ -40,8 +40,8 @@ in {
   systemd.services.radarr.serviceConfig.Restart = lib.mkForce "always";
   systemd.services.sonarr.serviceConfig.Restart = lib.mkForce "always";
 
-  # LAN only on enp3s0; tailscale0 is already trusted. No tunnel hostname.
-  networking.firewall.interfaces.enp3s0.allowedTCPPorts = [7878 8989];
+  # LAN only on lan0; tailscale0 is already trusted. No tunnel hostname.
+  networking.firewall.interfaces.lan0.allowedTCPPorts = [7878 8989];
 
   # Existing dirs (non-recursive): group media, setgid, group-writable. Existing Plex files
   # stay root 644, still readable by plex.
