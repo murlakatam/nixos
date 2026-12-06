@@ -71,6 +71,26 @@
       };
     };
 
+    # WD Blue 1TB (ex "Archive" USB disk, now internal): second backup disk. Holds @archive
+    # (copy of /srv/archive) and services/ (copy of the service backups). vault-backup.nix.
+    # Partitioned and formatted by hand 2026-12-06 (partlabel and label as disko would).
+    backup2 = {
+      type = "disk";
+      device = "/dev/disk/by-id/ata-WDC_WD10JPVT-75A1YT0_WX21E42AYS02";
+      content = {
+        type = "gpt";
+        partitions.backup2 = {
+          size = "100%";
+          content = {
+            type = "btrfs";
+            extraArgs = ["-f" "-L" "backup2"];
+            mountpoint = "/srv/backup2";
+            mountOptions = ["compress=zstd" "noatime" "nofail"];
+          };
+        };
+      };
+    };
+
     # WD Red Plus 8TB: main drive (media + photos, docs/8tb-layout.md). Top level at /srv/main
     # (snapshots live in /srv/main/.snapshots). @media = library + Transmission together:
     # hardlinks need ONE subvolume. @photos = photos and home videos in one tree. Movies/TV have
@@ -97,6 +117,11 @@
               };
               "@photos" = {
                 mountpoint = "/srv/photos";
+                mountOptions = opts;
+              };
+              # Old PC/laptop files from the WD Archive 1TB (code, documents, family folders).
+              "@archive" = {
+                mountpoint = "/srv/archive";
                 mountOptions = opts;
               };
             };

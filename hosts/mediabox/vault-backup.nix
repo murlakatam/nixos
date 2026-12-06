@@ -9,7 +9,8 @@
   # Why a script and not services.btrbk: the photos go from one btrfs disk to another with
   # rsync, and the 2TB also holds plain-dir service backups. A short script is easy to audit.
   # Directions: photos 8TB -> 2TB (snapshotted on both sides, so a deletion on the 8TB can be
-  # recovered from the 2TB's history); service backups 2TB -> 8TB. Movies/TV: no backup.
+  # recovered from the 2TB's history); service backups 2TB -> 8TB; archive 8TB -> 1TB and service
+  # backups 2TB -> 1TB (a missing 1TB skips only its copies and fails the run). Movies/TV: no backup.
   vault-backup = pkgs.writeShellApplication {
     name = "vault-backup";
     runtimeInputs = with pkgs; [coreutils util-linux btrfs-progs rsync findutils gawk gnugrep];
@@ -19,6 +20,10 @@
       PHOTOS=/srv/photos                 # subvolume @photos on the 8TB
       PHOTO_MIRROR="$BACKUP/@photos"     # subvolume on the 2TB, created once by hand
       SVC_MIRROR="$MAIN/backup-mirror"   # copy of the service backups, on the 8TB
+      ARCHIVE=/srv/archive               # subvolume @archive on the 8TB
+      BACKUP2=/srv/backup2               # 1TB top level
+      ARCHIVE_MIRROR="$BACKUP2/@archive" # subvolume on the 1TB, created once by hand
+      SVC_MIRROR2="$BACKUP2/services"    # second copy of the service backups, on the 1TB
       SVC_DIRS=(nuc vaultwarden arr postgres)
       KEEP_DAILY=${toString cfg.keepDaily}
       KEEP_WEEKLY=${toString cfg.keepWeekly}
@@ -30,7 +35,7 @@
 
       # Refuse to run unless both disks are really mounted btrfs (and are different
       # filesystems), so a missing disk never fills the other one or the root fs.
-      for m in "$MAIN" "$BACKUP" "$PHOTOS"; do
+      for m in "$MAIN" "$BACKUP" "$PHOTOS" "$ARCHIVE"; do
         mountpoint -q "$m" || die "$m is not a mount point"
         [ "$(findmnt -no FSTYPE "$m")" = btrfs ] || die "$m is not btrfs"
       done
@@ -38,6 +43,15 @@
         || die "$MAIN and $BACKUP are the same filesystem"
       btrfs subvolume show "$PHOTO_MIRROR" >/dev/null 2>&1 \
         || die "$PHOTO_MIRROR is not a subvolume (btrfs subvolume create $PHOTO_MIRROR)"
+      # The 1TB is optional for the rest: without it, steps 1-2 still run and the run fails at the end.
+      B2=0
+      if mountpoint -q "$BACKUP2" && [ "$(findmnt -no FSTYPE "$BACKUP2")" = btrfs ] \
+        && [ "$(findmnt -no UUID "$BACKUP2")" != "$(findmnt -no UUID "$MAIN")" ] \
+        && btrfs subvolume show "$ARCHIVE_MIRROR" >/dev/null 2>&1; then
+        B2=1
+      else
+        echo "vault-backup: ERROR: $BACKUP2 not mounted btrfs or $ARCHIVE_MIRROR missing; skipping the 1TB copies" >&2
+      fi
 
       size() { du -sb --one-file-system "$1" 2>/dev/null | cut -f1; }
 
@@ -98,15 +112,26 @@
       for n in "''${SVC_DIRS[@]}"; do
         src=$(snapshot_of "$BACKUP/$n" "$BACKUP")
         mirror "$src" "$SVC_MIRROR/$n"
+        [ "$B2" = 1 ] && mirror "$src" "$SVC_MIRROR2/$n"
         prune "$BACKUP" "$n"
       done
 
+      # 3. archive 8TB -> 1TB, same pattern as the photos.
+      if [ "$B2" = 1 ]; then
+        src=$(snapshot_of "$ARCHIVE" "$MAIN")
+        mirror "$src" "$ARCHIVE_MIRROR"
+        prune "$MAIN" archive
+        snapshot_of "$ARCHIVE_MIRROR" "$BACKUP2" >/dev/null
+        prune "$BACKUP2" @archive
+      fi
+
+      [ "$B2" = 1 ] || die "the 1TB copies were skipped"
       [ "$DRY" = 1 ] && echo "dry run: nothing was changed" || echo "vault-backup: done"
     '';
   };
 in {
   options.mediabox.vaultBackup = {
-    enable = lib.mkEnableOption "photos 8TB -> 2TB and service backups 2TB -> 8TB, with snapshots";
+    enable = lib.mkEnableOption "photos 8TB -> 2TB, service backups 2TB -> 8TB and 1TB, archive 8TB -> 1TB, with snapshots";
     keepDaily = lib.mkOption {
       type = lib.types.int;
       default = 7;
