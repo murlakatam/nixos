@@ -70,13 +70,21 @@ _nixos_rebuild_ai_core() {
     # locked input) in the store as this user, so root's eval never fetches.
     nix flake archive . >/dev/null || exit 1
     # The switch waits for a YubiKey tap: nudge the user with what is about to change.
-    local changed
+    local changed nid
     changed=$(git diff HEAD --stat=60 -- "${paths[@]}" 2>/dev/null | tail -6)
-    notify-send -u critical -a nixos-rebuild-ai -i security-high \
-      "Tap YubiKey to switch $(hostname)" "${msg%%$'\n'*}"$'\n'"$changed" 2>/dev/null || true
+    nid=$(notify-send -p -u critical -a nixos-rebuild-ai -i security-high \
+      "Tap YubiKey to switch $(hostname)" "${msg%%$'\n'*}"$'\n'"$changed" 2>/dev/null)
     # Absolute path MUST match the sudoers Cmnd_Alias verbatim (see yubikey.nix).
     # No -n: the rule is PASSWD, routed to the touch-only PAM service (no tap -> fails closed).
-    sudo /run/current-system/sw/bin/nixos-rebuild-ai-root
+    # The tap ends the auth; drop the nudge then (tap, failure or timeout alike).
+    sudo /run/current-system/sw/bin/nixos-rebuild-ai-root &
+    local spid=$!
+    # sudo forks the helper only after a good tap: wait for a child, or for sudo to give up.
+    while kill -0 $spid 2>/dev/null && ! pgrep -P $spid >/dev/null; do sleep 0.5; done
+    [[ -n "$nid" ]] && gdbus call --session --dest org.freedesktop.Notifications \
+      --object-path /org/freedesktop/Notifications \
+      --method org.freedesktop.Notifications.CloseNotification "$nid" >/dev/null 2>&1
+    wait $spid
   ) >>"$log" 2>&1
   rc=$?
 
