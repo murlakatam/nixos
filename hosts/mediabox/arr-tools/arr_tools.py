@@ -255,11 +255,9 @@ def under(path, roots, what):
     return p
 
 
-def import_candidates(radarr, folder, movie):
-    params = {"folder": folder, "filterExistingFiles": "true"}
-    if movie:
-        params["movieId"] = movie
-    return radarr.get("manualimport", **params)
+def import_candidates(radarr, folder):
+    # No movieId: with it Radarr scans the movie's library folder instead of `folder`.
+    return radarr.get("manualimport", folder=folder, filterExistingFiles="true")
 
 
 def command_view(c):
@@ -268,9 +266,8 @@ def command_view(c):
 
 def op_radarr_manual_import_scan(radarr, args):
     folder = under(args.get("folder"), IMPORT_ROOTS, "folder")
-    movie = positive_int(args, "movie") if args.get("movie") is not None else None
     out = []
-    for c in import_candidates(radarr, folder, movie):
+    for c in import_candidates(radarr, folder):
         m = c.get("movie") or {}
         out.append({
             **pick(c, "path", "relativePath", "size", "releaseGroup", "downloadId"),
@@ -291,7 +288,7 @@ def op_radarr_manual_import(radarr, args):
     if not isinstance(files, list) or not files:
         raise OpError("files must be a non-empty list of paths")
     wanted = sorted({under(f, IMPORT_ROOTS, "file") for f in files})
-    found = {os.path.normpath(c.get("path", "")): c for c in import_candidates(radarr, folder, movie)}
+    found = {os.path.normpath(c.get("path", "")): c for c in import_candidates(radarr, folder)}
     missing = [f for f in wanted if f not in found]
     if missing:
         raise OpError(f"not in Radarr's scan of the folder (already imported, or not a video?): {missing}")
@@ -635,7 +632,6 @@ def main():
     t.add_argument("--name", help="case-insensitive substring of the torrent name")
     s = sub.add_parser("radarr.manual-import.scan", help="what Radarr would import from a download folder")
     s.add_argument("--folder", required=True, help="under /srv/media/Transmission/{complete,repack}")
-    s.add_argument("--movie", type=int, help="Radarr movie id to match against")
     s = sub.add_parser("radarr.manual-import", help="import files (hardlink) into a Radarr movie")
     s.add_argument("--movie", type=int, required=True)
     s.add_argument("--folder", required=True, help="folder Radarr scans (as in manual-import.scan)")

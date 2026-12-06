@@ -24,8 +24,9 @@ arr-tools transmission.list [--name puss]  # list: id, name, status (text), perc
 ```sh
 arr-tools radarr.command --id 1234     # status of an import/rescan: name, status, result, message, started, ended
 arr-tools transmission.files --id 7    # {id, name, downloadDir, files: [index, name, length, bytesCompleted, wanted, priority]}
-arr-tools radarr.manual-import.scan --folder /srv/media/Transmission/complete/<torrent dir> [--movie 27]
+arr-tools radarr.manual-import.scan --folder /srv/media/Transmission/complete/<torrent dir>
                                        # what Radarr would import: path, size, quality, languages, movieId, rejections
+                                       # (movieId is Radarr's guess from the name; the import sets the movie you pass)
 ```
 
 ## Write ops
@@ -38,7 +39,8 @@ arr-tools plex.scan --path "/srv/media/Media/Movies/Kids/Puss In Boots (2011)"
 
 - Import: only from `/srv/media/Transmission/complete` or `/repack`, only files Radarr's own scan of
   that folder lists (quality/languages come from Radarr), always copy mode = hardlink (the torrent keeps
-  seeding). It returns a command; poll `radarr.command --id` until `status` is `completed` or `failed`.
+  seeding). Files you write there yourself (e.g. mkvmerge output) may come out 0644 despite umask 002:
+  `chmod 664` them so the media group can manage them. It returns a command; poll `radarr.command --id` until `status` is `completed` or `failed`.
 - Rescan after you changed a movie's files yourself (e.g. a repack swap).
 - Plex scan: only under `/srv/media/Media` (Radarr's paths; mapped to Plex's own paths for you). Partial
   scan of that one folder.
