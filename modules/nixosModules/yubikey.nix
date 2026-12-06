@@ -101,8 +101,11 @@ in {
   # with no pam_unix in the auth phase → touch or fail closed.
   security.pam.services.nixos-rebuild-ai = {
     unixAuth = false; # remove pam_unix from the auth stack → no password
-    u2fAuth = true; # add pam_u2f (required, from the global control above)
+    u2fAuth = true; # add pam_u2f
     rootOK = false; # don't let a root caller bypass the U2F check
+    # sufficient, not required: NixOS ends every auth stack with `required pam_deny`, so a
+    # `required` u2f ran on into it and failed even after a good tap. No tap → pam_deny.
+    rules.auth.u2f.control = lib.mkForce "sufficient";
   };
 
   # MANUAL PAM service — touch OR password.

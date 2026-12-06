@@ -69,9 +69,14 @@ _nixos_rebuild_ai_core() {
     # Root has no GitHub key: put the private herdr-nix input (and every other
     # locked input) in the store as this user, so root's eval never fetches.
     nix flake archive . >/dev/null || exit 1
+    # The switch waits for a YubiKey tap: nudge the user with what is about to change.
+    local changed
+    changed=$(git diff HEAD --stat=60 -- "${paths[@]}" 2>/dev/null | tail -6)
+    notify-send -u critical -a nixos-rebuild-ai -i security-high \
+      "Tap YubiKey to switch $(hostname)" "${msg%%$'\n'*}"$'\n'"$changed" 2>/dev/null || true
     # Absolute path MUST match the sudoers Cmnd_Alias verbatim (see yubikey.nix).
-    # -n: never prompt (rule is NOPASSWD); fail fast if it isn't active.
-    sudo -n /run/current-system/sw/bin/nixos-rebuild-ai-root
+    # No -n: the rule is PASSWD, routed to the touch-only PAM service (no tap -> fails closed).
+    sudo /run/current-system/sw/bin/nixos-rebuild-ai-root
   ) >>"$log" 2>&1
   rc=$?
 
