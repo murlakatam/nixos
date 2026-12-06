@@ -1,6 +1,6 @@
-"""arr-tools: allowlisted Radarr calls for agents, without giving them the API key.
+"""arr-tools: allowlisted Radarr/Transmission calls for agents, without giving them the keys.
 
-`arr-tools serve` runs as its own (systemd DynamicUser) user, reads the key from
+`arr-tools serve` runs as its own (systemd DynamicUser) user, reads the keys from
 $CREDENTIALS_DIRECTORY and answers one JSON request per connection on a unix socket.
 Only uids of ARR_TOOLS_USERS may call it (SO_PEERCRED). Every other subcommand is
 the client: it sends {"op", "args"} and prints the JSON reply.
@@ -10,6 +10,7 @@ fields, and every reply and log line passes through redact().
 """
 
 import argparse
+import base64
 import json
 import os
 import pwd
@@ -18,6 +19,7 @@ import socket
 import socketserver
 import struct
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,11 +32,16 @@ SECRETS = []  # literal secret values, filled by serve()
 SECRET_PARAM = re.compile(
     r"(?i)((?:api_?key|token|x-plex-token|password|passkey)[\"']?\s*[=:]\s*[\"']?)[^&\"'\s,}]+"
 )
+# Tracker URLs (e.g. in a Transmission errorString) can carry a RuTracker/Baravik passkey,
+# in the query (pk=, uk=, passkey=) or as a long path segment (/<key>/announce).
+URL = re.compile(r"(?i)\b(?:https?|udp|wss?)://[^\s\"'<>()]+")
+PASSKEY_URL = re.compile(r"(?i)announce|/ann\b|scrape|passkey|[?&](?:pk|uk|key|auth)=|/[a-z0-9]{16,}(?:/|$)")
 
 
 def redact(text):
     for s in SECRETS:
         text = text.replace(s, "[redacted]")
+    text = URL.sub(lambda m: "[redacted-url]" if PASSKEY_URL.search(m.group(0)) else m.group(0), text)
     return SECRET_PARAM.sub(r"\1[redacted]", text)
 
 
@@ -66,6 +73,46 @@ class Radarr:
             raise OpError(f"radarr HTTP {e.code}: {upstream_message(e)}") from None
         except urllib.error.URLError as e:
             raise OpError(f"radarr unreachable: {type(e.reason).__name__}") from None
+
+
+class Transmission:
+    """RPC with the 409 session-id handshake (one retry). A 401 is never retried: it latches
+    auth_failed, so a bad password can't walk into the anti-brute-force lockout."""
+
+    def __init__(self, url, user, password):
+        self.url = url
+        self.auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+        SECRETS.append(self.auth.split()[1])
+        self.session = ""
+        self.auth_failed = False
+        self.lock = threading.Lock()  # one call at a time: at most one 401 ever reaches Transmission
+
+    def rpc(self, method, arguments):
+        with self.lock:
+            if self.auth_failed:
+                raise OpError("transmission auth failed earlier (HTTP 401); not retrying (RPC lockout risk); fix the creds, then restart arr-tools")
+            body = json.dumps({"method": method, "arguments": arguments}).encode()
+            for attempt in (1, 2):
+                req = urllib.request.Request(self.url, data=body, headers={
+                    "Authorization": self.auth, "X-Transmission-Session-Id": self.session,
+                    "Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                        reply = json.load(r)
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code == 409 and attempt == 1:
+                        self.session = e.headers.get("X-Transmission-Session-Id", "")
+                        continue
+                    if e.code == 401:
+                        self.auth_failed = True
+                        raise OpError("transmission HTTP 401: auth failed; not retrying (RPC lockout risk)") from None
+                    raise OpError(f"transmission HTTP {e.code}") from None
+                except urllib.error.URLError as e:
+                    raise OpError(f"transmission unreachable: {type(e.reason).__name__}") from None
+        if reply.get("result") != "success":
+            raise OpError(f"transmission: {str(reply.get('result'))[:200]}")
+        return reply.get("arguments") or {}
 
 
 def upstream_message(e):
@@ -129,9 +176,33 @@ def op_radarr_queue(radarr, args):
     return {"totalRecords": q.get("totalRecords"), "records": out}
 
 
+TR_STATUS = {0: "stopped", 1: "check-wait", 2: "checking", 3: "download-wait",
+             4: "downloading", 5: "seed-wait", 6: "seeding"}
+# Fixed field list: never trackers, trackerStats, magnetLink, torrentFile (passkeys).
+TR_FIELDS = ["id", "name", "status", "percentDone", "sizeWhenDone", "leftUntilDone", "rateDownload",
+             "rateUpload", "eta", "peersConnected", "uploadRatio", "downloadDir", "error", "errorString",
+             "addedDate", "doneDate"]
+
+
+def op_transmission_list(tr, args):
+    name = args.get("name")
+    if name is not None and not isinstance(name, str):
+        raise OpError("name must be a string")
+    out = []
+    for t in tr.rpc("torrent-get", {"fields": TR_FIELDS}).get("torrents", []):
+        if name and name.lower() not in str(t.get("name", "")).lower():
+            continue
+        item = pick(t, *TR_FIELDS)
+        item["status"] = TR_STATUS.get(t.get("status"), str(t.get("status")))
+        out.append(item)
+    return out
+
+
+# op -> (upstream attribute on the server, handler)
 OPS = {
-    "radarr.movie": op_radarr_movie,
-    "radarr.queue": op_radarr_queue,
+    "radarr.movie": ("radarr", op_radarr_movie),
+    "radarr.queue": ("radarr", op_radarr_queue),
+    "transmission.list": ("transmission", op_transmission_list),
 }
 
 
@@ -157,7 +228,8 @@ class Handler(socketserver.StreamRequestHandler):
             op, args = req.get("op", "?"), req.get("args") or {}
             if op not in OPS or not isinstance(args, dict):
                 raise OpError(f"unknown op (known: {', '.join(sorted(OPS))})")
-            reply = {"ok": True, "result": OPS[op](self.server.radarr, args)}
+            upstream, fn = OPS[op]
+            reply = {"ok": True, "result": fn(getattr(self.server, upstream), args)}
             status = "ok"
         except OpError as e:
             reply, status = {"ok": False, "error": str(e)}, f"error: {e}"
@@ -171,11 +243,15 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
+def credential(name):
+    with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], name)) as f:
+        value = f.read().strip()
+    SECRETS.append(value)
+    return value
+
+
 def serve():
-    creds = os.environ["CREDENTIALS_DIRECTORY"]
-    with open(os.path.join(creds, "radarr-apikey")) as f:
-        key = f.read().strip()
-    SECRETS.append(key)
+    key = credential("radarr-apikey")
     allowed = {pwd.getpwnam(u).pw_uid for u in os.environ["ARR_TOOLS_USERS"].split()}
     if os.path.exists(SOCK):
         os.unlink(SOCK)
@@ -183,6 +259,8 @@ def serve():
     os.chmod(SOCK, 0o666)  # the SO_PEERCRED allowlist is the gate
     srv.allowed = allowed
     srv.radarr = Radarr(os.environ["RADARR_URL"], key)
+    srv.transmission = Transmission(os.environ["TRANSMISSION_URL"], credential("transmission-username"),
+                                    credential("transmission-password"))
     log(f"listening on {SOCK}, allowed uids {sorted(allowed)}")
     srv.serve_forever()
 
@@ -200,23 +278,32 @@ def call(op, args):
     except OSError as e:
         print(json.dumps({"ok": False, "error": f"cannot reach {SOCK}: {e.strerror or type(e).__name__}"}))
         return 2
+    if not data:
+        print(json.dumps({"ok": False, "error": "daemon closed the connection without a reply (see journalctl -u arr-tools)"}))
+        return 2
     reply = json.loads(data)
     print(json.dumps(reply, indent=2, ensure_ascii=False))
     return 0 if reply.get("ok") else 1
 
 
 def main():
-    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr calls (no API key needed).")
+    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Transmission calls (no keys needed).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the daemon (systemd only)")
     m = sub.add_parser("radarr.movie", help="Radarr movie by TMDB id")
     m.add_argument("--tmdb", type=int, required=True)
     sub.add_parser("radarr.queue", help="Radarr download queue")
+    t = sub.add_parser("transmission.list", help="Transmission torrents (no tracker data)")
+    t.add_argument("--name", help="case-insensitive substring of the torrent name")
     a = p.parse_args()
     if a.cmd == "serve":
         serve()
         return 0
-    args = {"tmdb": a.tmdb} if a.cmd == "radarr.movie" else {}
+    args = {}
+    if a.cmd == "radarr.movie":
+        args = {"tmdb": a.tmdb}
+    elif a.cmd == "transmission.list" and a.name:
+        args = {"name": a.name}
     return call(a.cmd, args)
 
 

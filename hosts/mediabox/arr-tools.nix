@@ -1,31 +1,41 @@
-# arr-tools: rootless, allowlisted Radarr calls for agents running as eugene.
-# The daemon (own DynamicUser) holds the key; agents use the `arr-tools` CLI over a unix socket,
-# gated by SO_PEERCRED uid. Design: ~/migration/docs/arr-tools-design.md (slice 1: read-only Radarr).
+# arr-tools: rootless, allowlisted Radarr/Transmission calls for agents running as eugene.
+# The daemon (own DynamicUser) holds the keys; agents use the `arr-tools` CLI over a unix socket,
+# gated by SO_PEERCRED uid. Design: ~/migration/docs/arr-tools-design.md (slice 1: read-only Radarr;
+# slice 1b: read-only Transmission).
 # Audit log: journalctl -u arr-tools.
 {
   config,
+  lib,
   pkgs,
   ...
 }: let
+  # sops key -> credential name inside the unit
+  credNames = {
+    "arr-radarr-apikey" = "radarr-apikey";
+    "transmission-username" = "transmission-username";
+    "transmission-password" = "transmission-password";
+  };
+  creds = builtins.attrNames credNames;
   arr-tools = pkgs.writers.writePython3Bin "arr-tools" {flakeIgnore = ["E501"];} (builtins.readFile ./arr-tools/arr_tools.py);
 in {
   environment.systemPackages = [arr-tools];
 
-  # Declared by declarr.nix too; this only adds the restart.
-  sops.secrets."arr-radarr-apikey".restartUnits = ["arr-tools.service"];
+  # Declared by declarr.nix (and telegram-requests.nix) too; this only adds the restart.
+  sops.secrets = lib.genAttrs creds (_: {restartUnits = ["arr-tools.service"];});
 
   systemd.services.arr-tools = {
-    description = "arr-tools: allowlisted Radarr calls over /run/arr-tools/sock";
+    description = "arr-tools: allowlisted Radarr/Transmission calls over /run/arr-tools/sock";
     wantedBy = ["multi-user.target"];
-    after = ["radarr.service"];
+    after = ["radarr.service" "transmission.service"];
     environment = {
       ARR_TOOLS_USERS = "eugene";
       RADARR_URL = "http://127.0.0.1:${toString config.services.radarr.settings.server.port}";
+      TRANSMISSION_URL = "http://127.0.0.1:${toString config.services.transmission.settings.rpc-port}/transmission/rpc";
     };
     serviceConfig = {
       ExecStart = "${arr-tools}/bin/arr-tools serve";
       DynamicUser = true;
-      LoadCredential = ["radarr-apikey:${config.sops.secrets."arr-radarr-apikey".path}"];
+      LoadCredential = lib.mapAttrsToList (k: n: "${n}:${config.sops.secrets.${k}.path}") credNames;
       RuntimeDirectory = "arr-tools";
       RuntimeDirectoryMode = "0755";
       Restart = "on-failure";
