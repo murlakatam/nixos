@@ -1,7 +1,7 @@
-# arr-tools: rootless, allowlisted Radarr/Transmission calls for agents running as eugene.
+# arr-tools: rootless, allowlisted Radarr/Transmission/Plex calls for agents running as eugene.
 # The daemon (own DynamicUser) holds the keys; agents use the `arr-tools` CLI over a unix socket,
 # gated by SO_PEERCRED uid. Design: ~/migration/docs/arr-tools-design.md (slice 1: read-only Radarr;
-# slice 1b: read-only Transmission).
+# slice 1b: read-only Transmission; slice 2: Radarr import/rescan, Transmission files, Plex scan).
 # Audit log: journalctl -u arr-tools.
 {
   config,
@@ -14,6 +14,7 @@
     "arr-radarr-apikey" = "radarr-apikey";
     "transmission-username" = "transmission-username";
     "transmission-password" = "transmission-password";
+    "plex-token" = "plex-token";
   };
   creds = builtins.attrNames credNames;
   arr-tools = pkgs.writers.writePython3Bin "arr-tools" {flakeIgnore = ["E501"];} (builtins.readFile ./arr-tools/arr_tools.py);
@@ -24,13 +25,16 @@ in {
   sops.secrets = lib.genAttrs creds (_: {restartUnits = ["arr-tools.service"];});
 
   systemd.services.arr-tools = {
-    description = "arr-tools: allowlisted Radarr/Transmission calls over /run/arr-tools/sock";
+    description = "arr-tools: allowlisted Radarr/Transmission/Plex calls over /run/arr-tools/sock";
     wantedBy = ["multi-user.target"];
-    after = ["radarr.service" "transmission.service"];
+    after = ["radarr.service" "transmission.service" "plex.service"];
     environment = {
       ARR_TOOLS_USERS = "eugene";
       RADARR_URL = "http://127.0.0.1:${toString config.services.radarr.settings.server.port}";
       TRANSMISSION_URL = "http://127.0.0.1:${toString config.services.transmission.settings.rpc-port}/transmission/rpc";
+      PLEX_URL = "http://127.0.0.1:32400";
+      # Radarr sees the library as /srv/media/Media, Plex's libraries as the bind mount (plex.nix).
+      PLEX_PATH_ALIASES = "/srv/media/Media=/mnt/MediaLibrary1TB/Media";
     };
     serviceConfig = {
       ExecStart = "${arr-tools}/bin/arr-tools serve";

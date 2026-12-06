@@ -1,4 +1,4 @@
-"""arr-tools: allowlisted Radarr/Transmission calls for agents, without giving them the keys.
+"""arr-tools: allowlisted Radarr/Transmission/Plex calls for agents, without giving them the keys.
 
 `arr-tools serve` runs as its own (systemd DynamicUser) user, reads the keys from
 $CREDENTIALS_DIRECTORY and answers one JSON request per connection on a unix socket.
@@ -62,10 +62,21 @@ class Radarr:
         self.key = key
 
     def get(self, path, **params):
+        return self.request(path, None, params)
+
+    def post(self, path, body):
+        return self.request(path, body, {})
+
+    def request(self, path, body, params):
         url = f"{self.url}/api/v3/{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={"X-Api-Key": self.key, "Accept": "application/json"})
+        headers = {"X-Api-Key": self.key, "Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 return json.load(r)
@@ -73,6 +84,26 @@ class Radarr:
             raise OpError(f"radarr HTTP {e.code}: {upstream_message(e)}") from None
         except urllib.error.URLError as e:
             raise OpError(f"radarr unreachable: {type(e.reason).__name__}") from None
+
+
+class Plex:
+    def __init__(self, url, token):
+        self.url = url.rstrip("/")
+        self.token = token
+
+    def get(self, endpoint, **params):  # not "path": plex.scan passes path= as a query param
+        url = f"{self.url}/{endpoint}"
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers={"X-Plex-Token": self.token, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                data = r.read()
+        except urllib.error.HTTPError as e:
+            raise OpError(f"plex HTTP {e.code}") from None
+        except urllib.error.URLError as e:
+            raise OpError(f"plex unreachable: {type(e.reason).__name__}") from None
+        return json.loads(data) if data.strip() else None
 
 
 class Transmission:
@@ -198,11 +229,128 @@ def op_transmission_list(tr, args):
     return out
 
 
+# ---- slice 2: Radarr import/rescan, Transmission files, Plex scan -----------
+
+IMPORT_ROOTS = ("/srv/media/Transmission/complete", "/srv/media/Transmission/repack")
+PLEX_ROOTS = ("/srv/media/Media",)
+# Radarr's path -> the same dir as Plex's libraries know it (bind mount), "a=b;c=d".
+PLEX_ALIASES = [tuple(x.split("=", 1)) for x in os.environ.get("PLEX_PATH_ALIASES", "").split(";") if "=" in x]
+
+
+def positive_int(args, key):
+    v = args.get(key)
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        raise OpError(f"{key} must be a positive integer")
+    return v
+
+
+def under(path, roots, what):
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise OpError(f"{what} must be an absolute path")
+    p = os.path.normpath(path)
+    if not any(p == r or p.startswith(r + "/") for r in roots):
+        raise OpError(f"{what} must be under {' or '.join(roots)}")
+    return p
+
+
+def import_candidates(radarr, folder, movie):
+    params = {"folder": folder, "filterExistingFiles": "true"}
+    if movie:
+        params["movieId"] = movie
+    return radarr.get("manualimport", **params)
+
+
+def command_view(c):
+    return pick(c, "id", "name", "status", "result", "message", "queued", "started", "ended", "duration")
+
+
+def op_radarr_manual_import_scan(radarr, args):
+    folder = under(args.get("folder"), IMPORT_ROOTS, "folder")
+    movie = positive_int(args, "movie") if args.get("movie") is not None else None
+    out = []
+    for c in import_candidates(radarr, folder, movie):
+        m = c.get("movie") or {}
+        out.append({
+            **pick(c, "path", "relativePath", "size", "releaseGroup", "downloadId"),
+            "movieId": m.get("id"), "movieTitle": m.get("title"),
+            "quality": (c.get("quality") or {}).get("quality", {}).get("name"),
+            "languages": names(c.get("languages")),
+            "rejections": [r.get("reason") for r in c.get("rejections") or []],
+        })
+    return out
+
+
+def op_radarr_manual_import(radarr, args):
+    """Import files Radarr itself found in the folder: quality/languages come from its scan,
+    never from the caller. Copy mode = hardlink on the same filesystem (torrent keeps seeding)."""
+    movie = positive_int(args, "movie")
+    folder = under(args.get("folder"), IMPORT_ROOTS, "folder")
+    files = args.get("files")
+    if not isinstance(files, list) or not files:
+        raise OpError("files must be a non-empty list of paths")
+    wanted = sorted({under(f, IMPORT_ROOTS, "file") for f in files})
+    found = {os.path.normpath(c.get("path", "")): c for c in import_candidates(radarr, folder, movie)}
+    missing = [f for f in wanted if f not in found]
+    if missing:
+        raise OpError(f"not in Radarr's scan of the folder (already imported, or not a video?): {missing}")
+    body = {"name": "ManualImport", "importMode": "copy", "files": [
+        {"path": found[f]["path"], "movieId": movie, "quality": found[f].get("quality"),
+         "languages": found[f].get("languages") or [], "releaseGroup": found[f].get("releaseGroup"),
+         "downloadId": found[f].get("downloadId"), "indexerFlags": found[f].get("indexerFlags", 0)}
+        for f in wanted]}
+    return command_view(radarr.post("command", body))
+
+
+def op_radarr_rescan(radarr, args):
+    return command_view(radarr.post("command", {"name": "RescanMovie", "movieId": positive_int(args, "movie")}))
+
+
+def op_radarr_command(radarr, args):
+    return command_view(radarr.get(f"command/{positive_int(args, 'id')}"))
+
+
+def op_transmission_files(tr, args):
+    tid = positive_int(args, "id")
+    ts = tr.rpc("torrent-get", {"ids": [tid], "fields": ["id", "name", "downloadDir", "files", "fileStats"]}).get("torrents") or []
+    if not ts:
+        raise OpError(f"no torrent with id {tid}")
+    t = ts[0]
+    files = [{"index": i, "name": f.get("name"), "length": f.get("length"), "bytesCompleted": f.get("bytesCompleted"),
+              "wanted": s.get("wanted"), "priority": s.get("priority")}
+             for i, (f, s) in enumerate(zip(t.get("files") or [], t.get("fileStats") or []))]
+    return {**pick(t, "id", "name", "downloadDir"), "files": files}
+
+
+def op_plex_scan(plex, args):
+    """Partial scan of one directory, in the library whose location covers it (longest match)."""
+    d = under(args.get("path"), PLEX_ROOTS, "path")
+    forms = [d] + [b + d[len(a):] for a, b in PLEX_ALIASES if d == a or d.startswith(a + "/")]
+    best = None
+    sections = ((plex.get("library/sections") or {}).get("MediaContainer") or {}).get("Directory") or []
+    for sec in sections:
+        for loc in sec.get("Location") or []:
+            lp = str(loc.get("path", "")).rstrip("/")
+            for f in forms:
+                if lp and (f == lp or f.startswith(lp + "/")) and (best is None or len(lp) > len(best[1])):
+                    best = (sec, lp, f)
+    if best is None:
+        raise OpError("no Plex library covers that path")
+    sec, _, f = best
+    plex.get(f"library/sections/{urllib.parse.quote(str(sec.get('key')))}/refresh", path=f)
+    return {"section": sec.get("title"), "path": f, "scanStarted": True}
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
     "radarr.queue": ("radarr", op_radarr_queue),
     "transmission.list": ("transmission", op_transmission_list),
+    "radarr.manual-import.scan": ("radarr", op_radarr_manual_import_scan),
+    "radarr.manual-import": ("radarr", op_radarr_manual_import),
+    "radarr.rescan": ("radarr", op_radarr_rescan),
+    "radarr.command": ("radarr", op_radarr_command),
+    "transmission.files": ("transmission", op_transmission_files),
+    "plex.scan": ("plex", op_plex_scan),
 }
 
 
@@ -261,6 +409,7 @@ def serve():
     srv.radarr = Radarr(os.environ["RADARR_URL"], key)
     srv.transmission = Transmission(os.environ["TRANSMISSION_URL"], credential("transmission-username"),
                                     credential("transmission-password"))
+    srv.plex = Plex(os.environ["PLEX_URL"], credential("plex-token"))
     log(f"listening on {SOCK}, allowed uids {sorted(allowed)}")
     srv.serve_forever()
 
@@ -287,7 +436,7 @@ def call(op, args):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Transmission calls (no keys needed).")
+    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Transmission/Plex calls (no keys needed).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the daemon (systemd only)")
     m = sub.add_parser("radarr.movie", help="Radarr movie by TMDB id")
@@ -295,15 +444,26 @@ def main():
     sub.add_parser("radarr.queue", help="Radarr download queue")
     t = sub.add_parser("transmission.list", help="Transmission torrents (no tracker data)")
     t.add_argument("--name", help="case-insensitive substring of the torrent name")
+    s = sub.add_parser("radarr.manual-import.scan", help="what Radarr would import from a download folder")
+    s.add_argument("--folder", required=True, help="under /srv/media/Transmission/{complete,repack}")
+    s.add_argument("--movie", type=int, help="Radarr movie id to match against")
+    s = sub.add_parser("radarr.manual-import", help="import files (hardlink) into a Radarr movie")
+    s.add_argument("--movie", type=int, required=True)
+    s.add_argument("--folder", required=True, help="folder Radarr scans (as in manual-import.scan)")
+    s.add_argument("--file", dest="files", action="append", required=True, help="file path from the scan (repeatable)")
+    s = sub.add_parser("radarr.rescan", help="rescan one movie's folder")
+    s.add_argument("--movie", type=int, required=True)
+    s = sub.add_parser("radarr.command", help="status of a Radarr command (from import/rescan)")
+    s.add_argument("--id", type=int, required=True)
+    s = sub.add_parser("transmission.files", help="files of one torrent: progress and wanted flag")
+    s.add_argument("--id", type=int, required=True)
+    s = sub.add_parser("plex.scan", help="Plex partial scan of one directory")
+    s.add_argument("--path", required=True, help="under /srv/media/Media")
     a = p.parse_args()
     if a.cmd == "serve":
         serve()
         return 0
-    args = {}
-    if a.cmd == "radarr.movie":
-        args = {"tmdb": a.tmdb}
-    elif a.cmd == "transmission.list" and a.name:
-        args = {"name": a.name}
+    args = {k: v for k, v in vars(a).items() if k != "cmd" and v is not None}
     return call(a.cmd, args)
 
 
