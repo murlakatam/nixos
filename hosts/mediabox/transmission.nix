@@ -45,5 +45,10 @@
     serviceConfig.BindPaths = ["/srv/media/Transmission"];
   };
 
-  systemd.tmpfiles.rules = ["d /srv/media/Transmission 2775 transmission transmission -"];
+  systemd.tmpfiles.rules = [
+    "d /srv/media/Transmission 2775 transmission transmission -"
+    # langrepack output (eugene writes, Radarr hardlinks it in via arr-tools; same fs as the library).
+    # Files must be group-writable (umask 002): protected_hardlinks needs it for radarr to link them.
+    "d /srv/media/Transmission/repack 2775 eugene media -"
+  ];
 }
