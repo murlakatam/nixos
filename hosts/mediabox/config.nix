@@ -19,6 +19,7 @@
     ./arr-tools.nix
     ./deploy.nix
     ./deploy-bot.nix
+    ./langrepack.nix
     ./telegram-requests.nix
     ./herdr.nix
     ./postgres.nix
