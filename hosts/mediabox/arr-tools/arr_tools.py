@@ -1,4 +1,4 @@
-"""arr-tools: allowlisted Radarr/Transmission/Plex calls for agents, without giving them the keys.
+"""arr-tools: allowlisted Radarr/Transmission/Plex/Prowlarr calls for agents, without giving them the keys.
 
 `arr-tools serve` runs as its own (systemd DynamicUser) user, reads the keys from
 $CREDENTIALS_DIRECTORY and answers one JSON request per connection on a unix socket.
@@ -15,11 +15,13 @@ import json
 import os
 import pwd
 import re
+import secrets
 import socket
 import socketserver
 import struct
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -340,6 +342,186 @@ def op_plex_scan(plex, args):
     return {"section": sec.get("title"), "path": f, "scanStarted": True}
 
 
+# ---- slice 3: donors (Prowlarr search -> Transmission repack/) ---------------
+
+REPACK = "/srv/media/Transmission/repack"
+HANDLE_TTL = 24 * 3600
+DONOR_KBPS = 1  # start limit: enough for magnet metadata, not for the video (lang-repack-design §3.3)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None  # Prowlarr answers magnet-only results with a redirect to magnet:
+
+
+class Prowlarr:
+    """Search results become opaque handles: download URLs carry apikey=, magnets a tracker passkey.
+    Both stay in this process; callers only ever see the handle."""
+
+    def __init__(self, url, key):
+        self.url = url.rstrip("/")
+        self.key = key
+        self.handles = {}
+        self.lock = threading.Lock()
+
+    def get(self, path, **params):
+        url = f"{self.url}/api/v1/{path}"
+        if params:
+            url += "?" + urllib.parse.urlencode(params, doseq=True)
+        req = urllib.request.Request(url, headers={"X-Api-Key": self.key, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:  # searches hit the trackers
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise OpError(f"prowlarr HTTP {e.code}: {upstream_message(e)}") from None
+        except urllib.error.URLError as e:
+            raise OpError(f"prowlarr unreachable: {type(e.reason).__name__}") from None
+
+    def remember(self, release):
+        now = time.time()
+        with self.lock:
+            for h in [h for h, v in self.handles.items() if v["expires"] < now]:
+                del self.handles[h]
+            handle = secrets.token_hex(6)
+            self.handles[handle] = {**release, "expires": now + HANDLE_TTL}
+        return handle
+
+    def release(self, handle):
+        with self.lock:
+            r = self.handles.get(handle) if isinstance(handle, str) else None
+        if not r or r["expires"] < time.time():
+            raise OpError("unknown or expired release handle (handles live 24 h and are lost on a restart; search again)")
+        return r
+
+    def torrent(self, r):
+        """-> ("filename", magnet) or ("metainfo", base64 .torrent)."""
+        if str(r.get("magnet") or "").startswith("magnet:"):
+            return "filename", r["magnet"]
+        u = urllib.parse.urlsplit(str(r.get("download") or ""))
+        if not re.fullmatch(r"/\d+/download", u.path):
+            raise OpError("release has no magnet and no Prowlarr download link")
+        base = urllib.parse.urlsplit(self.url)  # always fetch from the local Prowlarr, whatever host it named
+        url = urllib.parse.urlunsplit((base.scheme, base.netloc, u.path, u.query, ""))
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            with opener.open(urllib.request.Request(url, headers={"X-Api-Key": self.key}), timeout=60) as resp:
+                data = resp.read(16 * 1024 * 1024)
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location", "") if e.code in (301, 302, 303, 307, 308) else ""
+            if loc.startswith("magnet:"):
+                return "filename", loc
+            raise OpError(f"prowlarr download HTTP {e.code}") from None
+        except urllib.error.URLError as e:
+            raise OpError(f"prowlarr unreachable: {type(e.reason).__name__}") from None
+        if not data.startswith(b"d"):
+            raise OpError("prowlarr download is not a .torrent file")
+        return "metainfo", base64.b64encode(data).decode()
+
+
+class Donors:
+    def __init__(self, prowlarr, transmission):
+        self.prowlarr = prowlarr
+        self.transmission = transmission
+
+
+def op_prowlarr_search(prowlarr, args):
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise OpError("query must be a non-empty string")
+    params = {"query": query, "type": "search", "limit": 100}
+    wanted = args.get("indexers") or []
+    if wanted:
+        known = {str(i.get("name", "")).lower(): i.get("id") for i in prowlarr.get("indexer")}
+        missing = [n for n in wanted if not isinstance(n, str) or n.lower() not in known]
+        if missing:
+            raise OpError(f"unknown indexer(s) {missing}; known: {sorted(known)}")
+        params["indexerIds"] = [known[n.lower()] for n in wanted]
+    cats = args.get("categories") or []
+    if cats:
+        if not all(isinstance(c, int) and not isinstance(c, bool) and c > 0 for c in cats):
+            raise OpError("categories must be positive integers")
+        params["categories"] = cats
+    out = []
+    for r in prowlarr.get("search", **params):
+        if r.get("protocol") != "torrent":
+            continue
+        handle = prowlarr.remember({"title": r.get("title"), "magnet": r.get("magnetUrl"), "download": r.get("downloadUrl")})
+        out.append({"handle": handle, **pick(r, "title", "size", "seeders", "leechers", "grabs", "files",
+                                             "indexer", "publishDate", "imdbId", "tmdbId"),
+                    "categories": names(r.get("categories"))})
+    return out
+
+
+def in_repack(path):
+    p = os.path.normpath(str(path or "/"))
+    return p == REPACK or p.startswith(REPACK + "/")
+
+
+def repack_torrent(tr, args):
+    tid = positive_int(args, "id")
+    ts = tr.rpc("torrent-get", {"ids": [tid], "fields": ["id", "name", "downloadDir", "files"]}).get("torrents") or []
+    if not ts:
+        raise OpError(f"no torrent with id {tid}")
+    if not in_repack(ts[0].get("downloadDir")):
+        raise OpError(f"torrent {tid} is not in {REPACK}; only donor torrents there can be changed")
+    return ts[0]
+
+
+def op_transmission_add(donors, args):
+    """Add paused, cap the download at DONOR_KBPS, then start: metadata arrives, the video doesn't."""
+    tr = donors.transmission
+    r = donors.prowlarr.release(args.get("release"))
+    kind, value = donors.prowlarr.torrent(r)
+    added = tr.rpc("torrent-add", {kind: value, "download-dir": REPACK, "paused": True})
+    if "torrent-duplicate" in added:
+        t = added["torrent-duplicate"]
+        return {**pick(t, "id", "name"), "duplicate": True}
+    t = added.get("torrent-added") or {}
+    if not t.get("id"):
+        raise OpError("transmission did not return the added torrent")
+    tr.rpc("torrent-set", {"ids": [t["id"]], "downloadLimited": True, "downloadLimit": DONOR_KBPS})
+    tr.rpc("torrent-start", {"ids": [t["id"]]})
+    return {**pick(t, "id", "name"), "duplicate": False, "downloadDir": REPACK, "downloadLimitKBps": DONOR_KBPS}
+
+
+def file_indexes(args, key, count):
+    v = args.get(key) or []
+    if not isinstance(v, list) or not all(isinstance(i, int) and not isinstance(i, bool) and 0 <= i < count for i in v):
+        raise OpError(f"{key} must be file indexes 0..{count - 1} (see transmission.files)")
+    return v
+
+
+def op_transmission_select(tr, args):
+    t = repack_torrent(tr, args)
+    n = len(t.get("files") or [])
+    if n == 0:
+        raise OpError("no file list yet (metadata not fetched); try again shortly")
+    wanted, unwanted = file_indexes(args, "wanted", n), file_indexes(args, "unwanted", n)
+    if not wanted and not unwanted:
+        raise OpError("give --wanted and/or --unwanted")
+    if set(wanted) & set(unwanted):
+        raise OpError("an index is both wanted and unwanted")
+    fields = {}
+    if wanted:
+        fields["files-wanted"] = wanted
+    if unwanted:
+        fields["files-unwanted"] = unwanted
+    tr.rpc("torrent-set", {"ids": [t["id"]], **fields})
+    return {"id": t["id"], "wanted": wanted, "unwanted": unwanted}
+
+
+def op_transmission_unlimit(tr, args):
+    t = repack_torrent(tr, args)
+    tr.rpc("torrent-set", {"ids": [t["id"]], "downloadLimited": False})
+    return {"id": t["id"], "downloadLimited": False}
+
+
+def op_transmission_remove(tr, args):
+    t = repack_torrent(tr, args)
+    tr.rpc("torrent-remove", {"ids": [t["id"]], "delete-local-data": True})
+    return {"removed": t["id"], "name": t.get("name"), "dataDeleted": True}
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
@@ -351,6 +533,11 @@ OPS = {
     "radarr.command": ("radarr", op_radarr_command),
     "transmission.files": ("transmission", op_transmission_files),
     "plex.scan": ("plex", op_plex_scan),
+    "prowlarr.search": ("prowlarr", op_prowlarr_search),
+    "transmission.add": ("donors", op_transmission_add),
+    "transmission.select": ("transmission", op_transmission_select),
+    "transmission.unlimit": ("transmission", op_transmission_unlimit),
+    "transmission.remove": ("transmission", op_transmission_remove),
 }
 
 
@@ -410,6 +597,8 @@ def serve():
     srv.transmission = Transmission(os.environ["TRANSMISSION_URL"], credential("transmission-username"),
                                     credential("transmission-password"))
     srv.plex = Plex(os.environ["PLEX_URL"], credential("plex-token"))
+    srv.prowlarr = Prowlarr(os.environ["PROWLARR_URL"], credential("prowlarr-apikey"))
+    srv.donors = Donors(srv.prowlarr, srv.transmission)
     log(f"listening on {SOCK}, allowed uids {sorted(allowed)}")
     srv.serve_forever()
 
@@ -420,7 +609,7 @@ def serve():
 def call(op, args):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(TIMEOUT + 10)
+            s.settimeout(150)  # longest daemon op: prowlarr.search (120 s)
             s.connect(SOCK)
             s.sendall(json.dumps({"op": op, "args": args}).encode() + b"\n")
             data = s.makefile("rb").readline()
@@ -436,7 +625,7 @@ def call(op, args):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Transmission/Plex calls (no keys needed).")
+    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Transmission/Plex/Prowlarr calls (no keys needed).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the daemon (systemd only)")
     m = sub.add_parser("radarr.movie", help="Radarr movie by TMDB id")
@@ -459,6 +648,20 @@ def main():
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("plex.scan", help="Plex partial scan of one directory")
     s.add_argument("--path", required=True, help="under /srv/media/Media")
+    s = sub.add_parser("prowlarr.search", help="search indexers; results carry handles, never URLs")
+    s.add_argument("--query", required=True)
+    s.add_argument("--indexer", dest="indexers", action="append", help="indexer name (repeatable), e.g. RuTracker")
+    s.add_argument("--category", dest="categories", type=int, action="append", help="Newznab category id (repeatable)")
+    s = sub.add_parser("transmission.add", help=f"add a search result to {REPACK}, started at {DONOR_KBPS} KB/s")
+    s.add_argument("--release", required=True, help="handle from prowlarr.search")
+    s = sub.add_parser("transmission.select", help="choose files of a repack/ torrent (indexes from transmission.files)")
+    s.add_argument("--id", type=int, required=True)
+    s.add_argument("--wanted", type=lambda v: [int(i) for i in v.split(",")], help="e.g. 1,2")
+    s.add_argument("--unwanted", type=lambda v: [int(i) for i in v.split(",")], help="e.g. 0")
+    s = sub.add_parser("transmission.unlimit", help="lift the download limit of a repack/ torrent")
+    s.add_argument("--id", type=int, required=True)
+    s = sub.add_parser("transmission.remove", help="remove a repack/ torrent AND its data")
+    s.add_argument("--id", type=int, required=True)
     a = p.parse_args()
     if a.cmd == "serve":
         serve()

@@ -1,11 +1,11 @@
 ---
 name: arr-tools
-description: Use Radarr, Transmission and Plex on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Transmission torrent list and per-torrent files; Plex folder scan). Use whenever an agent on mediabox needs Radarr, Transmission or Plex, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
+description: Use Radarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
 ---
 
 # arr-tools (mediabox)
 
-`arr-tools` talks to a local daemon that holds the Radarr API key, the Transmission RPC login and the Plex token.
+`arr-tools` talks to a local daemon that holds the Radarr API key, the Transmission RPC login, the Plex token and the Prowlarr API key.
 You never see or need them.
 Only user `eugene` may call it. Every call is logged: `journalctl -u arr-tools`.
 
@@ -43,6 +43,24 @@ arr-tools plex.scan --path "/srv/media/Media/Movies/Kids/Puss In Boots (2011)"
 - Plex scan: only under `/srv/media/Media` (Radarr's paths; mapped to Plex's own paths for you). Partial
   scan of that one folder.
 
+## Donor torrents (langrepack: audio from another release)
+
+```sh
+arr-tools prowlarr.search --query "Puss in Boots 2011" [--indexer RuTracker] [--category 2000]
+                                       # [handle, title, size, seeders, leechers, files, indexer, categories, publishDate]
+arr-tools transmission.add --release <handle>   # into /srv/media/Transmission/repack, started at 1 KB/s
+arr-tools transmission.files --id N             # poll until files appear (metadata), then:
+arr-tools transmission.select --id N --wanted 2,3 --unwanted 0,1
+arr-tools transmission.unlimit --id N           # now download the wanted files at full speed
+arr-tools transmission.remove --id N            # when done and seeded: torrent AND its data
+```
+
+- Handles live 24 h, in memory (a daemon restart drops them: search again). URLs and magnets are
+  never shown.
+- `add` returns `duplicate: true` (and changes nothing) if Transmission already has the torrent.
+- select/unlimit/remove only work on torrents in `repack/`; everything else is refused.
+- "Done" = `leftUntilDone == 0` in transmission.list (wanted files only), not percentDone.
+
 Transmission notes: `--name` is a case-insensitive substring. Radarr's queue `downloadId` is the
 torrent hash (not shown by transmission.list; match by name). Tracker URLs are never returned,
 and any URL that looks like it carries a passkey shows as `[redacted-url]`. A Transmission auth
@@ -54,11 +72,11 @@ Exit code 0 ok, 1 op error, 2 daemon unreachable.
 ## Not available (on purpose)
 
 Deleting, editing indexers / download clients / settings, raw API calls, reading keys.
-Profile change, release push, Transmission add/remove and Prowlarr come in later slices. Need another op? Propose it as a PR to hosts/mediabox/arr-tools/ for the
-user's review; don't work around the daemon.
+Profile change, release push, Sonarr. Transmission changes outside `repack/`. Need another op? Propose it as a PR to
+hosts/mediabox/arr-tools/ for the user's review; don't work around the daemon.
 
 ## Rules
 
 - Don't use sudo, `/run/secrets`, `config.xml`, `transmission-remote` or curl with keys for Radarr,
-  Transmission or Plex; use this CLI.
+  Transmission, Plex or Prowlarr; use this CLI.
 - If an error ever shows something that looks like a key or token, stop and tell the user.
