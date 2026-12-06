@@ -31,7 +31,20 @@
       User git
       IdentityFile ~/.ssh/id_ed25519_github_brain
       IdentitiesOnly yes
+    # READ-ONLY deploy key for murlakatam/herdr-nix (private flake input), so mediabox can
+    # build its own config without a forwarded agent. Switching still needs sudo.
+    Host github-herdr-nix
+      HostName github.com
+      HostKeyAlias github.com
+      User git
+      IdentityFile ~/.ssh/id_ed25519_github_herdr_nix
+      IdentitiesOnly yes
   '';
+  # flake.nix fetches git+ssh://git@github.com/murlakatam/herdr-nix; route it via the alias above.
+  programs.git = {
+    enable = true;
+    config.url."ssh://git@github-herdr-nix/murlakatam/herdr-nix".insteadOf = "ssh://git@github.com/murlakatam/herdr-nix";
+  };
   # sudo is authenticated by the forwarded SSH agent (key must be in the root-owned
   # /etc/ssh/authorized_keys.d/%u). No agent forwarded => no sudo.
   security.pam.sshAgentAuth.enable = true;
