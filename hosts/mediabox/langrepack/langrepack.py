@@ -22,7 +22,9 @@ SEARCH = 90.0      # +/- lag search, seconds
 TOL = 0.040        # inlier tolerance around the fit, seconds
 PSR_MIN = 8.0      # min peak-to-sidelobe ratio for a window to count
 GOOD_SHARE = 0.75  # share of good windows needed for a constant/ratio verdict
+MAX_DRIFT = 0.015  # max offset change over the whole film (s) for a straight mux; more gets a tempo fix
 PAL = 25025 / 24000  # donor (25 fps) slowed back to film speed: times stretch by this
+OK = ("constant", "pal", "drift-corrected")  # verdicts that get muxed
 
 
 def run(cmd):
@@ -55,15 +57,24 @@ def audio(p):
     return [s for s in p["streams"] if s["type"] == "audio"]
 
 
+def speed_filter(stretch, sr):
+    """ffmpeg filter that makes audio last `stretch` times longer. PAL (~4%): asetrate, which also
+    restores the pitch. Small drift (Howl's RU dubs: 30 ppm): atempo, since asetrate's integer rate
+    can't express it (48000/1.00003 rounds to a 10 ppm error)."""
+    if abs(stretch - 1) > 0.01:
+        return f"aresample={sr},asetrate={round(sr / stretch)},aresample={sr}"
+    return f"atempo={1 / stretch:.9f}"
+
+
 def extract(path, aidx, start, dur, stretch=1.0, pad=False):
     """Mono 8 kHz float32 of audio stream #aidx (audio-relative), full downmix.
-    stretch > 1 slows the audio (asetrate) so its timeline matches the base; start/dur are in the
+    stretch > 1 slows the audio so its timeline matches the base; start/dur are in the
     stretched timeline. pad=True fills a container start delay with silence (verify step)."""
     filters = []
     if pad:
         filters.append("aresample=async=1:first_pts=0")
     if stretch != 1.0:
-        filters.append(f"aresample=48000,asetrate={round(48000 / stretch)},aresample=48000")
+        filters.append(speed_filter(stretch, 48000))
     # Full downmix (-ac 1), centre included: two dubs are lip-synced to the same picture, so their
     # speech onsets line up too. Puss in Boots BE vs RU: 11/11 windows right with the centre, 4/11 without.
     filters.append(f"aresample={SR}")
@@ -77,11 +88,11 @@ def extract(path, aidx, start, dur, stretch=1.0, pad=False):
     return x
 
 
-def envelope(x):
-    """Positive spectral-flux-like onset envelope at 100 Hz: robust to different mixes and levels."""
-    x = x[: len(x) // HOP * HOP]
+def envelope(x, hop=HOP):
+    """Positive spectral-flux-like onset envelope (100 Hz by default): robust to different mixes and levels."""
+    x = x[: len(x) // hop * hop]
     x = x - np.convolve(x, np.ones(8) / 8, mode="same")  # crude high-pass
-    e = np.abs(x).reshape(-1, HOP).mean(axis=1)
+    e = np.abs(x).reshape(-1, hop).mean(axis=1)
     return np.maximum(np.diff(np.log1p(e * 100), prepend=0), 0)
 
 
@@ -127,17 +138,18 @@ def measure(base, bidx, donor, didx, duration, stretch, win, guess=0.0, search=S
     return res
 
 
+FINE_HOP, SPAN = 8, 0.15  # 1 ms envelope, +/-150 ms around the coarse offset
+
+
 def refine(base, bidx, donor, didx, t, coarse, stretch, pad=False):
-    """Sample-level offset near the coarse one (+/- 50 ms), on raw waveforms (20 s window)."""
-    a = extract(base, bidx, t, 20, pad=pad)
-    b = extract(donor, didx, t - coarse - 0.06, 20.12, stretch, pad=pad)
-    best = (0, -2.0)
-    for d in range(0, len(b) - len(a) + 1):
-        seg = b[d:d + len(a)]
-        r = float(np.dot(a, seg) / (np.sqrt(np.dot(a, a) * np.dot(seg, seg)) + 1e-12))
-        if r > best[1]:
-            best = (d, r)
-    return t - (t - coarse - 0.06 + best[0] / SR), best[1]
+    """1 ms offset near the coarse one, on 1 kHz onset envelopes of a 30 s window. Unlike raw waveforms
+    this works across different mixes (Howl's EN vs RU dub: waveform corr 0.02, no usable peak)."""
+    ea = envelope(extract(base, bidx, t, 30, pad=pad), FINE_HOP)
+    eb = envelope(extract(donor, didx, t - coarse - SPAN, 30 + 2 * SPAN, stretch, pad=pad), FINE_HOP)
+    r = xcorr(ea, eb)
+    if r is None:
+        return coarse, 0.0
+    return t - (t - coarse - SPAN + r[0] * FINE_HOP / SR), r[1]
 
 
 def fit(res):
@@ -192,14 +204,26 @@ def decide(bp, dp, bref, dref, win):
     else:
         speeds = [1.0, PAL, 1 / PAL]  # runtimes say nothing; let the correlation tell (or fail)
     tried = []
-    for st in speeds:
+
+    def attempt(st):
         res = measure(bp["path"], bref, dp["path"], dref, bp["duration"], st, win)
-        f = fit(res)
-        share = sum(r["good"] for r in res) / len(res)
-        tried.append({"stretch": st, "windows": res, "fit": f, "share": share})
-        if f and len(f[2]) / len(res) >= GOOD_SHARE:
+        tried.append({"stretch": st, "windows": res, "fit": fit(res), "share": sum(r["good"] for r in res) / len(res)})
+        return tried[-1]
+
+    for st in speeds:
+        t = attempt(st)
+        if t["fit"] and len(t["fit"][2]) / len(t["windows"]) >= GOOD_SHARE:
             break
     best = max(tried, key=lambda x: len(x["fit"][2]) if x["fit"] else 0)
+    # Drift: the offset grows by b per second, so the donor plays (1+b) too fast. One or two correction
+    # rounds (stretch the donor by 1+b, re-measure); dub-vs-dub windows that missed the drifting line
+    # usually land on the straightened one.
+    for _ in range(2):
+        if not best["fit"] or abs(best["fit"][1]) * bp["duration"] <= MAX_DRIFT or abs(best["fit"][1]) > 0.002:
+            break
+        t = attempt(best["stretch"] * (1 + best["fit"][1]))
+        if t["fit"] and len(t["fit"][2]) >= len(best["fit"][2]):
+            best = t
     v = {"duration_ratio": round(ratio, 5), "stretch": best["stretch"], "windows": best["windows"],
          "good_share": round(best["share"], 2)}
     if not best["fit"]:
@@ -213,16 +237,17 @@ def decide(bp, dp, bref, dref, win):
         v["verdict"] = ("needs-review: different cut (offset clusters)" if len(outl) >= 2
                         else "needs-review: too few windows agree")
         return v
-    if abs(b) > 2e-4:
-        v["verdict"] = f"needs-review: drift {b * 100:.3f}% (24.000 vs 23.976 fix not built yet)"
+    if abs(b) * bp["duration"] > MAX_DRIFT:
+        v["verdict"] = f"needs-review: drift {b * bp['duration'] * 1000:.0f} ms over the film after correction"
         return v
-    # sample-level refine at the two best windows
-    top = sorted(inl, key=lambda r: -r["psr"])[:2]
-    fine = [refine(bp["path"], bref, dp["path"], dref, r["t"], a + b * r["t"], best["stretch"]) for r in top]
-    v["fine"] = [{"t": r["t"], "offset": round(o, 4), "corr": round(c, 2)} for r, (o, c) in zip(top, fine)]
-    if max(o for o, _ in fine) - min(o for o, _ in fine) <= 0.005 and min(c for _, c in fine) >= 0.1:
-        v["offset"] = float(np.mean([o for o, _ in fine]))
-    v["verdict"] = "constant" if best["stretch"] == 1.0 else "pal"
+    # 1 ms refine at every agreeing window; the median is the offset, the spread says how sure it is
+    fine = [refine(bp["path"], bref, dp["path"], dref, r["t"], a + b * r["t"], best["stretch"]) for r in inl]
+    v["fine"] = [{"t": r["t"], "offset": round(o, 4), "corr": round(c, 2)} for r, (o, c) in zip(inl, fine)]
+    offs = np.array([o for o, _ in fine])
+    v["offset"] = float(np.median(offs))
+    v["fine_spread_ms"] = round(float(np.median(np.abs(offs - v["offset"]))) * 1000, 1)  # MAD
+    st = best["stretch"]
+    v["verdict"] = "constant" if st == 1.0 else ("pal" if abs(st - 1) > 0.01 else "drift-corrected")
     return v
 
 
@@ -236,7 +261,7 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
             cmd += ["-map", f"0:a:{i}"]
         for k, i in enumerate(dtracks):
             sr = audio(dp)[i]["sample_rate"] or 48000
-            cmd += [f"-filter:a:{k}", f"asetrate={round(sr / stretch)},aresample={sr}", f"-c:a:{k}", "ac3", f"-b:a:{k}", "640k"]
+            cmd += [f"-filter:a:{k}", speed_filter(stretch, sr), f"-c:a:{k}", "ac3", f"-b:a:{k}", "640k"]
         run(cmd + [donor_path])
         donor_ids = list(range(len(dtracks)))
     ms = int(round(offset * 1000))
@@ -258,7 +283,7 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
 def verify(out, bref, nbase, dref_out, duration):
     """Re-probe the output, start delays honoured: residual offset base-ref vs donor-ref per window."""
     res = []
-    for t in windows(duration, 30)[::2]:
+    for t in windows(duration, 30):
         o, c = refine(out, bref, out, nbase + dref_out, t, 0.0, 1.0, pad=True)
         res.append({"t": round(t, 1), "residual": round(o, 4), "corr": round(c, 2)})
     return res
@@ -274,9 +299,9 @@ def cmd_merge(a):
     report = {"base": a.base, "donor": a.donor, "ref": {"base": bref, "donor": dref, "pair": how}}
     v = decide(bp, dp, bref, dref, a.window)
     report.update(v)
-    if v["verdict"] not in ("constant", "pal") or a.dry_run:
+    if v["verdict"] not in OK or a.dry_run:
         print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0 if v["verdict"] in ("constant", "pal") else 3
+        return 0 if v["verdict"] in OK else 3
     dtracks = [int(x) for x in a.donor_tracks.split(",")] if a.donor_tracks else list(range(len(audio(dp))))
     dlangs = a.donor_langs.split(",") if a.donor_langs else [audio(dp)[i]["language"] for i in dtracks]
     os.makedirs(a.out, exist_ok=True)
@@ -290,17 +315,21 @@ def cmd_merge(a):
         for attempt in (1, 2):
             mux(bp, dp, dtracks, dlangs, offset, v["stretch"], out, tmp)
             chk = verify(out, bref, nbase, dtracks.index(dref), bp["duration"])
-            good = [r for r in chk if r["corr"] >= 0.1]
-            resid = float(np.median([r["residual"] for r in good])) if good else None
-            report[f"verify_{attempt}"] = {"sync_ms": int(round(offset * 1000)), "windows": chk}
+            # a peak at the edge of the +/-SPAN search means no match in that window
+            good = [r["residual"] for r in chk if abs(r["residual"]) < SPAN - 0.01]
+            resid = float(np.median(good)) if good else None
+            mad = float(np.median(np.abs(np.array(good) - resid))) if good else None
+            report[f"verify_{attempt}"] = {"sync_ms": int(round(offset * 1000)), "windows": chk,
+                                           "residual_ms": None if resid is None else round(resid * 1000, 1),
+                                           "spread_ms": None if mad is None else round(mad * 1000, 1)}
             # a constant container shift (e.g. AAC priming) shows as one residual everywhere: fix once
-            if resid is not None and abs(resid) > 0.005 and attempt == 1 and np.ptp([r["residual"] for r in good]) <= 0.005:
+            if resid is not None and abs(resid) > 0.003 and attempt == 1:
                 offset += resid
                 continue
             break
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
-    report["verified"] = bool(good) and all(abs(r["residual"]) <= 0.005 for r in good)
+    report["verified"] = (len(good) >= len(chk) / 2 and abs(resid) <= 0.005 and mad <= 0.020)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["verified"] else 4
 
