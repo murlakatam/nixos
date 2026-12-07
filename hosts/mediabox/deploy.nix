@@ -35,6 +35,8 @@
   '';
 in {
   environment.systemPackages = [mediabox-deploy];
+  # e2e test of the Telegram deploy path (2026-12-07); harmless, delete any time.
+  environment.etc."deploy-canary".text = "approved from Telegram, with love\n";
 
   systemd.services."mediabox-deploy@" = {
     description = "Deploy origin/main commit %i to mediabox (test, health check, switch or rollback)";
