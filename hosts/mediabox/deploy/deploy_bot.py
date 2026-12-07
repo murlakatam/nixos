@@ -181,15 +181,21 @@ def expire_pending():
 def poll_telegram():
     offset = None
     while True:
-        expire_pending()
-        updates = tg("getUpdates", timeout=50, offset=offset, allowed_updates=["callback_query"])
-        if updates is None:
-            time.sleep(10)
-            continue
-        for u in updates:
-            offset = u["update_id"] + 1
-            if "callback_query" in u:
-                on_callback(u["callback_query"])
+        try:
+            expire_pending()
+            updates = tg("getUpdates", timeout=50, offset=offset, allowed_updates=["callback_query"])
+            if updates is None:
+                time.sleep(10)
+                continue
+            for u in updates:
+                offset = u["update_id"] + 1
+                if "callback_query" in u:
+                    on_callback(u["callback_query"])
+        except Exception as e:
+            # A dead poll thread would leave the socket serving while buttons go unseen.
+            # Exit the whole process (type only: messages may hold the token); systemd restarts it.
+            log(f"poll loop crashed: {type(e).__name__}; exiting for restart")
+            os._exit(1)
 
 
 def handle(conn):

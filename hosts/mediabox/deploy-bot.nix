@@ -18,6 +18,8 @@ in {
   system.configurationRevision = inputs.self.rev or null;
 
   environment.systemPackages = [bot];
+  # Skill for agents on this box (request/status flow; no sudo, no nixos-rebuild).
+  home-manager.users.eugene.home.file.".claude/skills/mediabox-deploy/SKILL.md".source = ./deploy/SKILL.md;
 
   sops.secrets.deploy-bot-token.restartUnits = ["mediabox-deploy-bot.service"];
 
