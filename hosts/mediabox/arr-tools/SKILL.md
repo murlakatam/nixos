@@ -75,6 +75,22 @@ error is not retried (the RPC locks out after ~10 failures): report it to the us
 Output is JSON: `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
 Exit code 0 ok, 1 op error, 2 daemon unreachable.
 
+## Library swap (repack in place)
+
+```sh
+stat -c '%i %Y' "<old>"                # probe: inode and mtime (seconds); pass them back unchanged
+arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
+  --new /srv/media/Transmission/repack/<file>.mkv --expect-inode 123 --expect-mtime 1765000000
+# then, as needed: radarr.rescan --movie N (if Radarr manages it), plex.scan --path "<old's folder>"
+```
+
+- `new` must be a regular file under repack/ (not `.replaced/`), group media, mode 664 (`chmod 664`).
+- Refused if old's inode or mtime changed since your probe. The name keeps old's stem and takes new's
+  extension (`.mp4` -> `.mkv`). The library name never disappears during the swap.
+- Old is kept as a hardlink in `repack/.replaced/<date>/<path under Media>` for a week (user rule).
+  Purging it is a later op; don't delete it yourself.
+- `new` stays in repack/ as a second link to the library file; leave it.
+
 ## Not available (on purpose)
 
 Deleting, editing indexers / download clients / settings, raw API calls, reading keys.

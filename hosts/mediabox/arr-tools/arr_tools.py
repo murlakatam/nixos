@@ -11,6 +11,7 @@ fields, and every reply and log line passes through redact().
 
 import argparse
 import base64
+import grp
 import json
 import os
 import pwd
@@ -561,6 +562,77 @@ def op_transmission_remove(tr, args):
     return {"removed": tid, "name": t.get("name"), "dataDeleted": True}
 
 
+# ---- library swap (langrepack slice 2) ---------------------------------------
+
+LIBRARY = "/srv/media/Media"
+REPLACED = REPACK + "/.replaced"
+MEDIA_GID_NAME = "media"
+
+
+def real_file(path, root, what):
+    """realpath under root (both resolved), lstat'ed: a regular file, never a symlink."""
+    under(path, (root,), what)
+    if os.path.islink(path):
+        raise OpError(f"{what} must not be a symlink")
+    rp = os.path.realpath(path)
+    if not in_root(rp, os.path.realpath(root)) or rp == os.path.realpath(root):
+        raise OpError(f"{what} must be under {root}")
+    try:
+        st = os.lstat(rp)
+    except OSError as e:
+        raise OpError(f"{what}: cannot stat ({e.strerror})")
+    if not stat.S_ISREG(st.st_mode):
+        raise OpError(f"{what} must be a regular file")
+    return rp, st
+
+
+def op_library_swap(lock, args):
+    """Put a repacked file in place of a library file. Order: link new under a temp name next to
+    old, hardlink old into REPLACED (kept a week, user rule), then rename the temp over old's
+    name: the library name never disappears, and nothing changes until both links exist."""
+    old, ost = real_file(args.get("old"), LIBRARY, "old")
+    new, nst = real_file(args.get("new"), REPACK, "new")
+    if in_root(new, REPLACED):
+        raise OpError(f"new must not be under {REPLACED}")
+    if ost.st_ino != positive_int(args, "expect_inode") or int(ost.st_mtime) != positive_int(args, "expect_mtime"):
+        raise OpError("old changed since the probe (inode or mtime differs); probe again")
+    if ost.st_dev != nst.st_dev:
+        raise OpError("old and new are on different filesystems")
+    if nst.st_gid != grp.getgrnam(MEDIA_GID_NAME).gr_gid or nst.st_mode & 0o660 != 0o660:
+        raise OpError("new must be group media and group read/write (chmod 664)")
+    d, base = os.path.split(old)
+    final = os.path.join(d, os.path.splitext(base)[0] + os.path.splitext(new)[1])
+    if final != old and os.path.lexists(final):
+        raise OpError("target name (old's stem + new's extension) already exists")
+    backup = os.path.join(REPLACED, time.strftime("%Y-%m-%d"), os.path.relpath(old, LIBRARY))
+    if os.path.lexists(backup):
+        raise OpError("a backup of old already exists for today")
+    tmp = os.path.join(d, f".arr-swap-{secrets.token_hex(4)}.tmp")
+    with lock:
+        try:
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            os.link(new, tmp)
+        except OSError as e:
+            raise OpError(f"swap failed, library unchanged: {e.strerror}")
+        try:
+            os.link(old, backup)
+            os.rename(tmp, final)
+        except OSError as e:
+            for leftover in (tmp, backup):
+                if os.path.lexists(leftover) and os.path.samefile(leftover, new if leftover == tmp else old):
+                    os.unlink(leftover)
+            raise OpError(f"swap failed, library unchanged: {e.strerror}")
+        if final != old:
+            try:
+                os.unlink(old)
+            except OSError as e:
+                raise OpError(f"new is in place as {final}, but old's name could not be removed: {e.strerror}")
+    log(f"library.swap {old} (ino {ost.st_ino}, {ost.st_size} B) -> {final} (ino {nst.st_ino}, {nst.st_size} B); "
+        f"old kept at {backup}")
+    return {"old": {"path": old, "inode": ost.st_ino, "size": ost.st_size, "keptAt": backup},
+            "new": {"path": final, "inode": nst.st_ino, "size": nst.st_size, "from": new}}
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
@@ -577,6 +649,7 @@ OPS = {
     "transmission.select": ("transmission", op_transmission_select),
     "transmission.unlimit": ("transmission", op_transmission_unlimit),
     "transmission.remove": ("transmission", op_transmission_remove),
+    "library.swap": ("library", op_library_swap),
 }
 
 
@@ -638,6 +711,7 @@ def serve():
     srv.plex = Plex(os.environ["PLEX_URL"], credential("plex-token"))
     srv.prowlarr = Prowlarr(os.environ["PROWLARR_URL"], credential("prowlarr-apikey"))
     srv.donors = Donors(srv.prowlarr, srv.transmission)
+    srv.library = threading.Lock()
     log(f"listening on {SOCK}, allowed uids {sorted(allowed)}")
     srv.serve_forever()
 
@@ -700,6 +774,11 @@ def main():
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("transmission.remove", help="remove a torrent AND its data (none of its files may be hardlinked)")
     s.add_argument("--id", type=int, required=True)
+    s = sub.add_parser("library.swap", help="put a repacked file from repack/ in place of a library file")
+    s.add_argument("--old", required=True, help="file under /srv/media/Media")
+    s.add_argument("--new", required=True, help="file under /srv/media/Transmission/repack (chmod 664)")
+    s.add_argument("--expect-inode", dest="expect_inode", type=int, required=True, help="old's inode at probe time")
+    s.add_argument("--expect-mtime", dest="expect_mtime", type=int, required=True, help="old's mtime (s) at probe time")
     a = p.parse_args()
     if a.cmd == "serve":
         serve()

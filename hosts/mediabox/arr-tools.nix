@@ -46,6 +46,10 @@ in {
       RuntimeDirectory = "arr-tools";
       RuntimeDirectoryMode = "0755";
       Restart = "on-failure";
+      # library.swap: write Media/ and repack/ as group media (dirs are root:media 2775).
+      SupplementaryGroups = ["media"];
+      ReadWritePaths = ["/srv/media/Media" "/srv/media/Transmission/repack"];
+      UMask = "0002";
       # Hardening: talks to localhost only, sees no homes, no privileges.
       IPAddressDeny = "any";
       IPAddressAllow = "localhost";
