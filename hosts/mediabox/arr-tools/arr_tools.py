@@ -524,8 +524,9 @@ def library_links(t):
     link count 1 means no other name (e.g. under Media) points at the data. Unknown = refuse."""
     held = []
     for f in t.get("files") or []:
-        p = os.path.normpath(os.path.join(t["downloadDir"], f.get("name", "")))
-        if not in_root(p, TRANSMISSION_ROOT):
+        # realpath: a symlinked dir under the root must not lead into Media or another fs
+        p = os.path.realpath(os.path.join(t["downloadDir"], f.get("name", "")))
+        if not in_root(p, os.path.realpath(TRANSMISSION_ROOT)):
             held.append((f.get("name"), "path outside " + TRANSMISSION_ROOT))
             continue
         try:
