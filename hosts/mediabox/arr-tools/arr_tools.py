@@ -551,7 +551,8 @@ def op_transmission_remove(tr, args):
     if not ts:
         raise OpError(f"no torrent with id {tid}")
     t = ts[0]
-    if not in_root(t.get("downloadDir"), TRANSMISSION_ROOT):
+    d = t.get("downloadDir")
+    if not isinstance(d, str) or not in_root(os.path.realpath(d), os.path.realpath(TRANSMISSION_ROOT)):
         raise OpError(f"torrent {tid} is not under {TRANSMISSION_ROOT}")
     held = library_links(t)
     if held:
