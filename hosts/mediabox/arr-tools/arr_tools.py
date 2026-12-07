@@ -18,6 +18,7 @@ import re
 import secrets
 import socket
 import socketserver
+import stat
 import struct
 import sys
 import threading
@@ -341,6 +342,7 @@ def op_plex_scan(plex, args):
 
 # ---- slice 3: donors (Prowlarr search -> Transmission repack/) ---------------
 
+TRANSMISSION_ROOT = "/srv/media/Transmission"
 REPACK = "/srv/media/Transmission/repack"
 HANDLE_TTL = 24 * 3600
 DONOR_KBPS = 1  # start limit: enough for magnet metadata, not for the video (lang-repack-design §3.3)
@@ -449,9 +451,13 @@ def op_prowlarr_search(prowlarr, args):
     return out
 
 
-def in_repack(path):
+def in_root(path, root):
     p = os.path.normpath(str(path or "/"))
-    return p == REPACK or p.startswith(REPACK + "/")
+    return p == root or p.startswith(root + "/")
+
+
+def in_repack(path):
+    return in_root(path, REPACK)
 
 
 def repack_torrent(tr, args):
@@ -513,10 +519,44 @@ def op_transmission_unlimit(tr, args):
     return {"id": t["id"], "downloadLimited": False}
 
 
+def library_links(t):
+    """Files of the torrent that may still be in the library. /srv/media is one filesystem, so
+    link count 1 means no other name (e.g. under Media) points at the data. Unknown = refuse."""
+    held = []
+    for f in t.get("files") or []:
+        p = os.path.normpath(os.path.join(t["downloadDir"], f.get("name", "")))
+        if not in_root(p, TRANSMISSION_ROOT):
+            held.append((f.get("name"), "path outside " + TRANSMISSION_ROOT))
+            continue
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue  # nothing on disk (never downloaded, or .part)
+        except OSError as e:
+            held.append((f.get("name"), f"cannot stat: {e.strerror}"))
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            held.append((f.get("name"), "not a regular file"))
+        elif st.st_nlink > 1:
+            held.append((f.get("name"), f"{st.st_nlink} links (still in the library?)"))
+    return held
+
+
 def op_transmission_remove(tr, args):
-    t = repack_torrent(tr, args)
-    tr.rpc("torrent-remove", {"ids": [t["id"]], "delete-local-data": True})
-    return {"removed": t["id"], "name": t.get("name"), "dataDeleted": True}
+    """Remove a torrent and its data, from anywhere under TRANSMISSION_ROOT, only if none of
+    its files is hardlinked elsewhere (user rule 2026-12-07: originals/donors go after a week)."""
+    tid = positive_int(args, "id")
+    ts = tr.rpc("torrent-get", {"ids": [tid], "fields": ["id", "name", "downloadDir", "files"]}).get("torrents") or []
+    if not ts:
+        raise OpError(f"no torrent with id {tid}")
+    t = ts[0]
+    if not in_root(t.get("downloadDir"), TRANSMISSION_ROOT):
+        raise OpError(f"torrent {tid} is not under {TRANSMISSION_ROOT}")
+    held = library_links(t)
+    if held:
+        raise OpError(f"torrent {tid} not removed; files still linked or unknown: {held[:5]}")
+    tr.rpc("torrent-remove", {"ids": [tid], "delete-local-data": True})
+    return {"removed": tid, "name": t.get("name"), "dataDeleted": True}
 
 
 # op -> (upstream attribute on the server, handler)
@@ -656,7 +696,7 @@ def main():
     s.add_argument("--unwanted", type=lambda v: [int(i) for i in v.split(",")], help="e.g. 0")
     s = sub.add_parser("transmission.unlimit", help="lift the download limit of a repack/ torrent")
     s.add_argument("--id", type=int, required=True)
-    s = sub.add_parser("transmission.remove", help="remove a repack/ torrent AND its data")
+    s = sub.add_parser("transmission.remove", help="remove a torrent AND its data (none of its files may be hardlinked)")
     s.add_argument("--id", type=int, required=True)
     a = p.parse_args()
     if a.cmd == "serve":

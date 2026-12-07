@@ -57,6 +57,10 @@ arr-tools transmission.unlimit --id N           # now download the wanted files 
 arr-tools transmission.remove --id N            # when done and seeded: torrent AND its data
 ```
 
+- `remove` works on any torrent under `/srv/media/Transmission` (donors in repack/, originals in
+  complete/), but refuses if any of its files has more than 1 link (still in the library) or can't be
+  checked. It deletes the data. User rule: originals and donors seed for 1 week after a repack, then go.
+  If Radarr still lists the download in its queue, Radarr drops or flags it on its next queue refresh.
 - Handles live 24 h, in memory (a daemon restart drops them: search again). URLs and magnets are
   never shown.
 - `add` returns `duplicate: true` (and changes nothing) if Transmission already has the torrent.
