@@ -195,6 +195,10 @@ def poll_telegram():
             # A dead poll thread would leave the socket serving while buttons go unseen.
             # Exit the whole process (type only: messages may hold the token); systemd restarts it.
             log(f"poll loop crashed: {type(e).__name__}; exiting for restart")
+            # Confirm the updates read so far (offset is advanced before each is handled), so a
+            # malformed update is not redelivered after the restart and cannot crash-loop the bot.
+            if offset is not None:
+                tg("getUpdates", timeout=0, offset=offset)
             os._exit(1)
 
 

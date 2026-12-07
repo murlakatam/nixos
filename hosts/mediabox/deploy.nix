@@ -12,6 +12,7 @@
   mediabox-deploy = pkgs.writeShellApplication {
     name = "mediabox-deploy";
     runtimeInputs = with pkgs; [
+      bash # health check: timeout 3 bash -c "... /dev/tcp ..."
       coreutils
       curl
       gawk
