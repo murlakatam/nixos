@@ -125,19 +125,47 @@ def request():
     return f"requested {sha[:12]}; waiting for approval in Telegram ({EXPIRE_S // 60} min)"
 
 
+DEPLOY_LOG = "/var/log/mediabox-deploy/deploy.log"
+FINAL = re.compile(r"^\S+ (ok |refused |rollback: )")
+report_lock = threading.Lock()
+
+
+def report_result():
+    """Send deploy.log's last line to the owner if it is a final result not reported yet.
+
+    Called after each deploy, at startup and every poll round, so a result whose deploy
+    thread died (the bot restarted during test activation) still arrives. Returns the line
+    if it sent one."""
+    global last
+    with report_lock:
+        try:
+            with open(DEPLOY_LOG) as f:
+                line = (f.read().splitlines() or [""])[-1]
+        except OSError:
+            return None
+        try:
+            with open(REPORTED) as f:
+                reported = f.read().strip()
+        except OSError:
+            reported = ""
+        if not FINAL.match(line) or line == reported:
+            return None
+        if not send("mediabox deploy result:\n" + line):
+            return None
+        with open(REPORTED, "w") as f:
+            f.write(line + "\n")
+        last = line
+        log(f"reported {line}")
+        return line
+
+
 def deploy(sha):
     global last
-    unit = f"mediabox-deploy@{sha}.service"
-    rc = subprocess.run(["systemctl", "start", unit]).returncode
-    try:
-        with open("/var/log/mediabox-deploy/deploy.log") as f:
-            tail = f.read().splitlines()[-1]
-    except OSError:
-        tail = "(no deploy log)"
-    result = "deployed" if rc == 0 else f"FAILED (exit {rc})"
-    last = f"{sha[:12]}: {result}: {tail}"
-    log(last)
-    send(f"{sha[:12]} {result}\n{tail}")
+    rc = subprocess.run(["systemctl", "start", f"mediabox-deploy@{sha}.service"]).returncode
+    if not report_result() and rc != 0:
+        last = f"{sha[:12]}: FAILED (exit {rc}), no result in the deploy log"
+        log(last)
+        send(last)
 
 
 def on_callback(cq):
@@ -183,6 +211,7 @@ def poll_telegram():
     while True:
         try:
             expire_pending()
+            report_result()
             updates = tg("getUpdates", timeout=50, offset=offset, allowed_updates=["callback_query"])
             if updates is None:
                 time.sleep(10)
@@ -225,11 +254,12 @@ def handle(conn):
 
 
 def serve():
-    global TOKEN, OWNER, CLONE, ALLOWED_UIDS
+    global TOKEN, OWNER, CLONE, REPORTED, ALLOWED_UIDS
     with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "token")) as f:
         TOKEN = f.read().strip()
     OWNER = int(os.environ["DEPLOY_BOT_OWNER"])
     CLONE = os.path.join(os.environ["STATE_DIRECTORY"], "nixos")
+    REPORTED = os.path.join(os.environ["STATE_DIRECTORY"], "last-reported")
     ALLOWED_UIDS = {pwd.getpwnam(u).pw_uid for u in os.environ["DEPLOY_BOT_USERS"].split()}
     threading.Thread(target=poll_telegram, daemon=True).start()
     if os.path.exists(SOCK):
