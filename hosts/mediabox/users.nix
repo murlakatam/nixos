@@ -45,13 +45,20 @@
     enable = true;
     config.url."ssh://git@github-herdr-nix/murlakatam/herdr-nix".insteadOf = "ssh://git@github.com/murlakatam/herdr-nix";
   };
-  # sudo is authenticated by the forwarded SSH agent (key must be in the root-owned
-  # /etc/ssh/authorized_keys.d/%u). No agent forwarded => no sudo.
-  security.pam.sshAgentAuth.enable = true;
-  security.pam.services.sudo.sshAgentAuth = true;
+  # sudo is authenticated by a YubiKey FIDO2 SSH key (ed25519-sk) in the forwarded agent:
+  # pam_rssh asks the agent for a signature and the YubiKey signs only on a touch. A plain
+  # forwarded key no longer gives sudo, so an agent process that finds a forwarded socket
+  # cannot sudo silently. Only the sk key below is trusted (root-owned /etc file, not the
+  # login keys in /etc/ssh/authorized_keys.d). The private key handle stays on the laptop.
+  security.pam.rssh = {
+    enable = true;
+    settings.auth_key_file = "/etc/ssh/sudo_sk_keys.d/$ruser";
+  };
+  security.pam.services.sudo.rssh = true;
+  environment.etc."ssh/sudo_sk_keys.d/eugene".source = ./sudo-sk.pub;
   security.sudo.wheelNeedsPassword = true;
-  # Fallback: without an agent, sudo asks eugene's Unix password (pam_unix after
-  # ssh_agent_auth). Its yescrypt hash lives in sops (`mkpasswd -m yescrypt`), so a reinstall
+  # Fallback: without the sk key (no agent, no touch), sudo asks eugene's Unix password (pam_unix after
+  # rssh). Its yescrypt hash lives in sops (`mkpasswd -m yescrypt`), so a reinstall
   # gets it too. mutableUsers = true: activation never overwrites an existing hash, so after
   # changing the sops value also run `sudo usermod -p "$(sudo cat <secret path>)" eugene`.
   sops.secrets.eugene-password.neededForUsers = true;
