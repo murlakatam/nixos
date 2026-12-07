@@ -22,6 +22,8 @@
       echo "must be run as root via sudo" >&2
       exit 77
     fi
+    # Pinned: a tap can only ever switch the real config repo, never a flake in the caller's cwd.
+    cd /home/eugene/dotfiles/nixos
     exec nixos-rebuild switch --flake ".#${hostName}" --show-trace
   '';
 
