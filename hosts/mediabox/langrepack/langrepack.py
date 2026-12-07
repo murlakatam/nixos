@@ -246,6 +246,8 @@ def decide(bp, dp, bref, dref, win):
     offs = np.array([o for o, _ in fine])
     v["offset"] = float(np.median(offs))
     v["fine_spread_ms"] = round(float(np.median(np.abs(offs - v["offset"]))) * 1000, 1)  # MAD
+    # tight: windows agree within a frame-ish; loose: a human may need the player's audio offset (Howl's ОРТ: 23 ms, "slight delay")
+    v["sync_quality"] = "tight" if v["fine_spread_ms"] <= 5 else "loose"
     st = best["stretch"]
     v["verdict"] = "constant" if st == 1.0 else ("pal" if abs(st - 1) > 0.01 else "drift-corrected")
     return v
