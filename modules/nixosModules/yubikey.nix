@@ -46,7 +46,34 @@
     runtimeInputs = [config.system.build.nixos-rebuild];
     text = rebuildRootBody;
   };
+
+  # ssh-agent runs $SSH_ASKPASS (with SSH_ASKPASS_PROMPT=none) while it waits for a FIDO touch,
+  # and kills it once the key has signed or given up: show a notification for exactly that long.
+  sshTouchNotify = pkgs.writeShellApplication {
+    name = "ssh-touch-notify";
+    runtimeInputs = [pkgs.libnotify pkgs.glib];
+    text = ''
+      [ "''${SSH_ASKPASS_PROMPT:-}" = none ] || exit 1 # notifications only, never answer a prompt
+      case "''${1:-}" in
+        *SHA256:/NXhmTUoWGea6MhKeXE3sPi+RfoQhGYYQGTkYd7C1TM*) title="Tap YubiKey: sudo on mediabox" ;;
+        *) title="Tap YubiKey: SSH key" ;;
+      esac
+      id=$(notify-send -p -u critical -a ssh-agent -i security-high "$title" "''${1:-}")
+      close() {
+        gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+          --method org.freedesktop.Notifications.CloseNotification "$id" >/dev/null 2>&1 || true
+        exit 0
+      }
+      trap close TERM INT HUP
+      sleep 120 &
+      wait
+      close
+    '';
+  };
 in {
+  # GNOME's gcr-ssh-agent starts OpenSSH's ssh-agent, which inherits this.
+  systemd.user.services.gcr-ssh-agent.environment.SSH_ASKPASS = "${sshTouchNotify}/bin/ssh-touch-notify";
+
   services = {
     # YubiKey required services and config
     pcscd.enable = true; # smartcard service for yubi key
