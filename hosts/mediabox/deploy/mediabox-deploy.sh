@@ -1,0 +1,113 @@
+# mediabox-deploy <sha|main>: switch mediabox to a pushed origin/main commit, root only.
+# Runs as the oneshot unit mediabox-deploy@<sha|main>.service (see ../deploy.nix).
+#   1. fetch origin/main into a root-owned clone; refuse unless <sha> is its head (main = head)
+#   2. build the toplevel from that pinned rev (not from any user-writable tree)
+#   3. switch-to-configuration test (activate, boot default unchanged)
+#   4. health check: units active, sshd listening on LAN + tailnet, gateway, tailnet, internet
+#   5. pass: set the system profile and switch (new boot default); fail: activate the previous
+#      system again. If this unit dies between 3 and 5, ExecStopPost (--rollback) does that.
+# Log: $LOGS_DIRECTORY/deploy.log and the journal.
+set -euo pipefail
+
+state=${STATE_DIRECTORY:?}
+clone=$state/nixos
+pending=$state/rollback-to
+log=${LOGS_DIRECTORY:?}/deploy.log
+
+note() {
+  echo "$*"
+  printf '%s %s\n' "$(date -Iseconds)" "$*" >>"$log"
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "must run as root" >&2
+  exit 77
+fi
+
+# Return to the system that was running before (still the boot default).
+rollback() {
+  local prev
+  prev=$(cat "$pending")
+  note "rollback: activating $prev ($1)"
+  "$prev/bin/switch-to-configuration" test || note "rollback: switch-to-configuration test failed"
+  rm -f "$pending"
+}
+
+if [ "${1:-}" = "--rollback" ]; then
+  # ExecStopPost: only acts if a test activation was left unconfirmed.
+  [ -f "$pending" ] && rollback "unit stopped mid-deploy (result: ${SERVICE_RESULT:-?})"
+  exit 0
+fi
+
+want=${1:-}
+if [ "$want" != main ] && ! [[ $want =~ ^[0-9a-f]{40}$ ]]; then
+  echo "usage: mediabox-deploy <40-hex sha | main>" >&2
+  exit 64
+fi
+
+exec 9>"$state/lock"
+if ! flock -n 9; then
+  note "refused $want: another deploy is running"
+  exit 75
+fi
+
+if [ ! -d "$clone/.git" ]; then
+  git clone -q --no-checkout "$REPO_URL" "$clone"
+fi
+git -C "$clone" fetch -q origin main
+head=$(git -C "$clone" rev-parse refs/remotes/origin/main)
+[ "$want" = main ] && want=$head
+if [ "$want" != "$head" ]; then
+  note "refused $want: origin/main is $head"
+  exit 65
+fi
+
+note "build $want"
+out=$(nix build --no-link --print-out-paths \
+  "git+file://$clone?rev=$want#nixosConfigurations.mediabox.config.system.build.toplevel")
+prev=$(readlink -f /run/current-system)
+if [ "$out" = "$prev" ]; then
+  note "ok $want: already running $out"
+  exit 0
+fi
+
+echo "$prev" >"$pending"
+note "test-activate $want: $out (previous $prev)"
+if ! "$out/bin/switch-to-configuration" test; then
+  rollback "switch-to-configuration test failed"
+  exit 1
+fi
+
+# Every check must pass in the same round; rounds every 10 s until the deadline.
+healthy() {
+  local u a lan ts gw
+  [ "$(readlink -f /run/current-system)" = "$out" ] || { echo "current-system is not $out"; return 1; }
+  for u in $HEALTH_UNITS; do
+    systemctl is-active -q "$u" || { echo "unit $u not active"; return 1; }
+  done
+  lan=$(ip -4 -o addr show dev "$LAN_IF" | awk '{sub("/.*", "", $4); print $4; exit}')
+  ts=$(tailscale ip -4)
+  for a in "$lan" "$ts"; do
+    timeout 3 bash -c "exec 3<>/dev/tcp/$a/22" || { echo "sshd not reachable on $a:22"; return 1; }
+  done
+  gw=$(ip -4 route show default | awk '{print $3; exit}')
+  ping -c1 -W3 "$gw" >/dev/null || { echo "gateway $gw unreachable"; return 1; }
+  tailscale status --json --peers=false | jq -e '.BackendState == "Running" and .Self.Online' >/dev/null ||
+    { echo "tailscale not online"; return 1; }
+  curl -sf -m 10 -o /dev/null https://github.com || { echo "github.com unreachable"; return 1; }
+}
+
+sleep 15
+deadline=$((SECONDS + HEALTH_TIMEOUT))
+until why=$(healthy); do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    rollback "health check failed: $why"
+    exit 1
+  fi
+  sleep 10
+done
+
+nix-env -p /nix/var/nix/profiles/system --set "$out"
+"$out/bin/switch-to-configuration" switch
+rm -f "$pending"
+note "ok $want: switched to $out"

@@ -17,6 +17,7 @@
     ./prowlarr.nix
     ./declarr.nix
     ./arr-tools.nix
+    ./deploy.nix
     ./telegram-requests.nix
     ./herdr.nix
     ./postgres.nix
