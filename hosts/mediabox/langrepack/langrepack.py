@@ -6,9 +6,12 @@ Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
+import traceback
 
 import numpy as np
 
@@ -27,15 +30,44 @@ PAL = 25025 / 24000  # donor (25 fps) slowed back to film speed: times stretch b
 OK = ("constant", "pal", "drift-corrected")  # verdicts that get muxed
 
 
-def run(cmd):
-    return subprocess.run(cmd, check=True, capture_output=True).stdout
+LOG_DIR = os.environ.get("LANGREPACK_LOG_DIR", "/srv/media/Transmission/repack/logs")
+_log = None  # the current job's job.log, opened by start_job
+
+
+def log(msg):
+    if _log:
+        _log.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+        _log.flush()
+
+
+def start_job(base):
+    """One folder per merge run: job.log (timeline) + report.json (all measurements, verdict)."""
+    global _log
+    stem = re.sub(r"[^\w.-]+", "_", os.path.splitext(os.path.basename(base))[0])[:80]
+    d = os.path.join(LOG_DIR, f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}")
+    os.makedirs(d, exist_ok=True)
+    _log = open(os.path.join(d, "job.log"), "a", encoding="utf-8")
+    log(f"langrepack {os.path.realpath(sys.argv[0])}")
+    log(f"argv {json.dumps(sys.argv[1:], ensure_ascii=False)}")
+    return d
+
+
+def run(cmd, logged=False):
+    """Run a tool; `logged` steps (probe, mux) go to the job log. Any failure logs the tool's stderr tail."""
+    if logged:
+        log("run " + " ".join(cmd))
+    p = subprocess.run(cmd, capture_output=True)
+    if p.returncode:
+        log(f"FAILED exit {p.returncode}: {' '.join(cmd)}\n{p.stderr.decode(errors='replace')[-2000:]}")
+        raise subprocess.CalledProcessError(p.returncode, cmd, p.stdout, p.stderr)
+    return p.stdout
 
 
 def probe(path):
     out = run([FFPROBE, "-v", "error", "-show_entries",
                "format=duration:stream=index,codec_type,codec_name,channels,sample_rate,"
                "avg_frame_rate,width,height,start_time:stream_tags=language,title:stream_disposition=default",
-               "-of", "json", path])
+               "-of", "json", path], logged=True)
     j = json.loads(out)
     streams = []
     for s in j["streams"]:
@@ -205,9 +237,15 @@ def decide(bp, dp, bref, dref, win):
         speeds = [1.0, PAL, 1 / PAL]  # runtimes say nothing; let the correlation tell (or fail)
     tried = []
 
+    log(f"speed: duration ratio donor/base {ratio:.5f} -> stretch candidates {[round(s, 6) for s in speeds]}")
+
     def attempt(st):
         res = measure(bp["path"], bref, dp["path"], dref, bp["duration"], st, win)
-        tried.append({"stretch": st, "windows": res, "fit": fit(res), "share": sum(r["good"] for r in res) / len(res)})
+        f = fit(res)
+        tried.append({"stretch": st, "windows": res, "fit": f, "share": sum(r["good"] for r in res) / len(res)})
+        fs = f"fit offset {f[0]:+.3f}s slope {f[1]:.2e} inliers {len(f[2])}/{len(res)}" if f else "no fit"
+        ws = " ".join(f"{r['t']:.0f}:{r.get('offset', float('nan')):+.2f}/{r.get('psr', 0)}" for r in res)
+        log(f"measure stretch={st:.7f}: strong {sum(r['good'] for r in res)}/{len(res)}, {fs} | {ws}")
         return tried[-1]
 
     for st in speeds:
@@ -264,7 +302,7 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
         for k, i in enumerate(dtracks):
             sr = audio(dp)[i]["sample_rate"] or 48000
             cmd += [f"-filter:a:{k}", speed_filter(stretch, sr), f"-c:a:{k}", "ac3", f"-b:a:{k}", "640k"]
-        run(cmd + [donor_path])
+        run(cmd + [donor_path], logged=True)
         donor_ids = list(range(len(dtracks)))
     ms = int(round(offset * 1000))
     cmd = [MKVMERGE, "-q", "-o", out]
@@ -278,7 +316,7 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
         if lang:
             cmd += ["--language", f"{tid}:{lang}"]
     cmd.append(donor_path)
-    run(cmd)
+    run(cmd, logged=True)
     os.chmod(out, 0o664)
 
 
@@ -296,13 +334,39 @@ def cmd_probe(a):
 
 
 def cmd_merge(a):
+    job = start_job(a.base)
+    report = {"job": job, "base": a.base, "donor": a.donor, "dry_run": a.dry_run, "started": time.strftime("%FT%T%z")}
+    t0 = time.time()
+    try:
+        rc = merge(a, report)
+    except Exception as e:
+        log("CRASH\n" + traceback.format_exc())
+        report["error"] = f"{type(e).__name__}: {e}"
+        rc = 5
+    report["seconds"] = round(time.time() - t0)
+    report["exit"] = rc
+    with open(os.path.join(job, "report.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+    log(f"done exit {rc} in {report['seconds']}s: {report.get('verdict', report.get('error'))}")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return rc
+
+
+def merge(a, report):
     bp, dp = probe(a.base), probe(a.donor)
+    report["probe"] = {"base": bp, "donor": dp}
+    for name, p in (("base", bp), ("donor", dp)):
+        log(f"{name}: {p['duration']:.1f}s, audio " + ", ".join(
+            f"{i}:{s['codec']}/{s['channels']}ch/{s['language']}" for i, s in enumerate(audio(p))))
     bref, dref, how = pick_ref(bp, dp, a.base_ref, a.donor_ref)
-    report = {"base": a.base, "donor": a.donor, "ref": {"base": bref, "donor": dref, "pair": how}}
+    report["ref"] = {"base": bref, "donor": dref, "pair": how}
+    log(f"reference pair: base audio {bref} vs donor audio {dref} ({how})")
     v = decide(bp, dp, bref, dref, a.window)
     report.update(v)
+    detail = (f", offset {v['offset']:+.4f}s, stretch {v['stretch']:.7f}, spread {v.get('fine_spread_ms')} ms, "
+              f"{v.get('sync_quality')}") if "offset" in v else ""
+    log(f"verdict {v['verdict']}{detail}")
     if v["verdict"] not in OK or a.dry_run:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if v["verdict"] in OK else 3
     dtracks = [int(x) for x in a.donor_tracks.split(",")] if a.donor_tracks else list(range(len(audio(dp))))
     dlangs = a.donor_langs.split(",") if a.donor_langs else [audio(dp)[i]["language"] for i in dtracks]
@@ -324,6 +388,9 @@ def cmd_merge(a):
             report[f"verify_{attempt}"] = {"sync_ms": int(round(offset * 1000)), "windows": chk,
                                            "residual_ms": None if resid is None else round(resid * 1000, 1),
                                            "spread_ms": None if mad is None else round(mad * 1000, 1)}
+            log(f"verify {attempt} (sync {int(round(offset * 1000))} ms): residual "
+                f"{report[f'verify_{attempt}']['residual_ms']} ms, spread {report[f'verify_{attempt}']['spread_ms']} ms, "
+                f"{len(good)}/{len(chk)} windows matched")
             # a constant container shift (e.g. AAC priming) shows as one residual everywhere: fix once
             if resid is not None and abs(resid) > 0.003 and attempt == 1:
                 offset += resid
@@ -332,7 +399,7 @@ def cmd_merge(a):
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
     report["verified"] = (len(good) >= len(chk) / 2 and abs(resid) <= 0.005 and mad <= 0.020)
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    log(f"output {out} ({os.path.getsize(out)} bytes), verified {report['verified']}")
     return 0 if report["verified"] else 4
 
 
