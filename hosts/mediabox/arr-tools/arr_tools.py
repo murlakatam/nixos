@@ -74,7 +74,10 @@ class Arr:
     def post(self, path, body):
         return self.request(path, body, {})
 
-    def request(self, path, body, params):
+    def delete(self, path, **params):
+        return self.request(path, None, params, method="DELETE")
+
+    def request(self, path, body, params, method=None):
         url = f"{self.url}/api/v3/{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -83,10 +86,11 @@ class Arr:
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers)
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                return json.load(r)
+                raw = r.read()
+            return json.loads(raw) if raw.strip() else None  # DELETE answers with an empty body
         except urllib.error.HTTPError as e:
             raise OpError(f"{self.name} HTTP {e.code}: {upstream_message(e)}") from None
         except urllib.error.URLError as e:
@@ -177,12 +181,15 @@ def names(items):
 
 
 def op_radarr_movie(radarr, args):
-    tmdb = args.get("tmdb")
-    if not isinstance(tmdb, int) or tmdb <= 0:
-        raise OpError("tmdb must be a positive integer")
+    if ("tmdb" in args) == ("id" in args):
+        raise OpError("give exactly one of tmdb, id")
+    if "id" in args:  # Radarr's own id, e.g. movieId from radarr.queue
+        movies = [radarr.get(f"movie/{positive_int(args, 'id')}")]
+    else:
+        movies = radarr.get("movie", tmdbId=positive_int(args, "tmdb"))
     profiles = {p["id"]: p["name"] for p in radarr.get("qualityprofile")}
     out = []
-    for m in radarr.get("movie", tmdbId=tmdb):
+    for m in movies:
         movie = pick(m, "id", "title", "year", "tmdbId", "imdbId", "monitored", "hasFile",
                      "isAvailable", "status", "path", "sizeOnDisk", "qualityProfileId")
         movie["qualityProfile"] = profiles.get(m.get("qualityProfileId"))
@@ -212,6 +219,25 @@ def op_radarr_queue(radarr, args):
         ]
         out.append(item)
     return {"totalRecords": q.get("totalRecords"), "records": out}
+
+
+def op_queue_remove(arr, args):
+    """Drop stale items (e.g. importBlocked after a manual import) from Radarr's or Sonarr's queue.
+    Always removeFromClient=false and blocklist=false: the torrent keeps seeding, its data stays
+    (transmission.remove decides that), and the release is not blocklisted."""
+    ids = args.get("ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0 for i in ids):
+        raise OpError("ids must be a non-empty list of positive integers")
+    q = arr.get("queue", pageSize=500, includeUnknownMovieItems="true", includeUnknownSeriesItems="true")
+    known = {r.get("id"): r for r in q.get("records", [])}
+    missing = sorted({i for i in ids if i not in known})
+    if missing:
+        raise OpError(f"not in {arr.name}'s queue: {missing} (see {arr.name}.queue)")
+    removed = []
+    for i in sorted(set(ids)):
+        arr.delete(f"queue/{i}", removeFromClient="false", blocklist="false")
+        removed.append(pick(known[i], "id", "title", "downloadId", "trackedDownloadState"))
+    return {"removed": removed, "removeFromClient": False, "blocklist": False}
 
 
 TR_STATUS = {0: "stopped", 1: "check-wait", 2: "checking", 3: "download-wait",
@@ -816,6 +842,8 @@ def op_sonarr_command(sonarr, args):
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
     "radarr.queue": ("radarr", op_radarr_queue),
+    "radarr.queue.remove": ("radarr", op_queue_remove),
+    "sonarr.queue.remove": ("sonarr", op_queue_remove),
     "transmission.list": ("transmission", op_transmission_list),
     "radarr.manual-import.scan": ("radarr", op_radarr_manual_import_scan),
     "radarr.manual-import": ("radarr", op_radarr_manual_import),
@@ -931,9 +959,14 @@ def main():
     p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Sonarr/Transmission/Plex/Prowlarr calls (no keys needed).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the daemon (systemd only)")
-    m = sub.add_parser("radarr.movie", help="Radarr movie by TMDB id")
-    m.add_argument("--tmdb", type=int, required=True)
+    m = sub.add_parser("radarr.movie", help="Radarr movie by TMDB id or Radarr id")
+    g = m.add_mutually_exclusive_group(required=True)
+    g.add_argument("--tmdb", type=int)
+    g.add_argument("--id", type=int, help="Radarr's movie id (movieId in radarr.queue)")
     sub.add_parser("radarr.queue", help="Radarr download queue")
+    for arr in ("radarr", "sonarr"):
+        s = sub.add_parser(f"{arr}.queue.remove", help=f"drop items from {arr}'s queue; the torrent and its data stay, no blocklist")
+        s.add_argument("--id", dest="ids", type=int, action="append", required=True, help=f"queue id from {arr}.queue (repeatable)")
     t = sub.add_parser("transmission.list", help="Transmission torrents (no tracker data)")
     t.add_argument("--name", help="case-insensitive substring of the torrent name")
     s = sub.add_parser("radarr.manual-import.scan", help="what Radarr would import from a download folder")

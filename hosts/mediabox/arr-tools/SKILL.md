@@ -1,6 +1,6 @@
 ---
 name: arr-tools
-description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
+description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB or Radarr id, queue, queue item removal, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, queue item removal, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
 ---
 
 # arr-tools (mediabox)
@@ -12,7 +12,7 @@ Only user `eugene` may call it. Every call is logged: `journalctl -u arr-tools`.
 ## Read ops
 
 ```sh
-arr-tools radarr.movie --tmdb 417859   # list (0 or 1 items): id, title, year, path, hasFile,
+arr-tools radarr.movie --tmdb 417859 | --id 66  # --id = movieId from radarr.queue; list (0 or 1 items): id, title, year, path, hasFile,
                                        # qualityProfile(+Id), movieFile {relativePath, size, quality, languages}
 arr-tools radarr.queue                 # {totalRecords, records: [id, movieId, title, status,
                                        # trackedDownloadState, statusMessages, downloadId, outputPath, ...]}
@@ -35,6 +35,8 @@ arr-tools radarr.manual-import.scan --folder /srv/media/Transmission/complete/<t
 arr-tools radarr.manual-import --movie 27 --folder <dir> --file <path from the scan> [--file ...]
 arr-tools radarr.rescan --movie 27
 arr-tools plex.scan --path "/srv/media/Media/Movies/Kids/Puss In Boots (2011)"
+arr-tools radarr.queue.remove --id 123 [--id ...]   # drop stale queue items (e.g. importBlocked after a
+                                       # manual import): torrent + data stay, no blocklist
 ```
 
 - Import: only from `/srv/media/Transmission/complete` or `/repack`, only files Radarr's own scan of
@@ -81,6 +83,7 @@ arr-tools sonarr.add-series --tvdb <tvdbId> --profile "HD - 720p/1080p" --root "
                                        # monitored, season folders, NO search; a wrong profile/root lists the valid ones
 arr-tools sonarr.episodes --series 12  # id, seasonNumber, episodeNumber, title, hasFile
 arr-tools sonarr.queue
+arr-tools sonarr.queue.remove --id 123 [--id ...]   # same as radarr.queue.remove
 arr-tools sonarr.manual-import.scan --folder "/srv/media/Transmission/complete/tv-sonarr/<torrent dir>"
                                        # path, seriesId/seriesTitle, episodes ["S01E02"], quality, languages, rejections
 arr-tools sonarr.manual-import --series 12 --folder <dir> --file "<path>=S01E01" --file "<path>=S01E02E03"
@@ -121,7 +124,7 @@ arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
 
 ## Not available (on purpose)
 
-Deleting, editing indexers / download clients / settings, raw API calls, reading keys.
+Deleting (other than dropping queue items), editing indexers / download clients / settings, raw API calls, reading keys.
 Profile change, release push, deleting or editing series. Transmission changes outside `repack/`. Need another op? Propose it as a PR to
 hosts/mediabox/arr-tools/ for the user's review; don't work around the daemon.
 
