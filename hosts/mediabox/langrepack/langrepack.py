@@ -666,19 +666,47 @@ def next_donor(j):
     if err:
         return save(j, None, f"add failed, retry next step: {err}")
     j["tried"].append(c["title"])
-    j["donor"] = {"title": c["title"], "score": round(s, 1), "flags": flags, "torrent": added["id"],
+    j["donor"] = {"title": c["title"], "score": round(s, 1), "flags": flags, "torrent": added["id"], "name": added.get("name"),
                   "added": int(time.time()), "selected": None}
     log(f"{j['id']}: donor {added['id']} {c['title']}")
     save(j, "donor_download", f"added torrent {added['id']} ({','.join(flags)})")
 
 
+def find_torrent(d):
+    """The donor's torrent now: (entry, None), (None, None) if gone, (None, err) if Transmission can't be asked.
+    Transmission numbers torrents per session, so the id is only trusted while the name still matches."""
+    r, err = arr("transmission.list")
+    if err:
+        return None, err
+    by_id = next((x for x in r if x["id"] == d["torrent"]), None)
+    if not d.get("name"):
+        d["name"] = by_id and by_id["name"]  # jobs from before names were kept: the id is still this session's
+        return by_id, None
+    if by_id and by_id["name"] == d["name"]:
+        return by_id, None
+    t = next((x for x in r if x["name"] == d["name"] and "repack" in (x.get("downloadDir") or "")), None)
+    if t:
+        log(f"torrent {d['name']!r}: id {d['torrent']} -> {t['id']}")
+        d["torrent"] = t["id"]
+    return t, None
+
+
 def drop_donor(j, why):
-    _, err = arr("transmission.remove", "--id", str(j["donor"]["torrent"]))
-    save(j, "need_rus", f"{why}; removed torrent {j['donor']['torrent']}" + (f" (remove failed: {err})" if err else ""))
+    t, err = find_torrent(j["donor"])
+    if t:
+        _, err = arr("transmission.remove", "--id", str(t["id"]))
+    what = f"removed torrent {t['id']}" if t and not err else f"torrent not removed ({err or 'not found'})"
+    save(j, "need_rus", f"{why}; {what}")
 
 
 def check_download(j):
-    d, tid = j["donor"], str(j["donor"]["torrent"])
+    d = j["donor"]
+    t, err = find_torrent(d)
+    if err:
+        return save(j, None, f"transmission.list failed, retry next tick: {err}")
+    if t is None:
+        return save(j, "need_rus", f"torrent {d.get('name') or d['torrent']} gone")
+    tid = str(t["id"])
     age = (time.time() - d["added"]) / 86400
     if d["selected"] is None:
         r, err = arr("transmission.files", "--id", tid)
@@ -698,10 +726,6 @@ def check_download(j):
         d["selected"] = [f["name"] for f in want]
         d["downloadDir"] = r.get("downloadDir")
         return save(j, None, f"selected {len(want)} of {len(files)} files, {sum(f['length'] for f in want) / 1e9:.1f} GB")
-    r, err = arr("transmission.list")
-    t = next((x for x in r or [] if x["id"] == d["torrent"]), None)
-    if t is None:
-        return save(j, "need_rus", f"torrent {tid} gone" if not err else f"list failed: {err}")
     d["progress"] = f"{100 - 100 * t['leftUntilDone'] / max(t['sizeWhenDone'], 1):.0f}%"
     if t["leftUntilDone"] == 0:
         d["files"] = [os.path.join(d["downloadDir"], n) for n in d["selected"]]
@@ -771,6 +795,7 @@ def pick_donor(j):
 
 
 def swap(j, out, st):
+    j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     r, err = arr("library.swap", "--old", j["path"], "--new", out, "--expect-inode", str(st.st_ino),
                  "--expect-mtime", str(int(st.st_mtime)), timeout=600)
     if err:
@@ -803,6 +828,7 @@ def work_one(j):
     a = argparse.Namespace(base=j["path"], donor=pick[0], out=out_dir, name=os.path.basename(out), base_ref=None,
                            donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=60, dry_run=False, base_lang=j.get("lang"))
+    j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
     j["merges"] = j.get("merges", []) + [{"donor": pick[0], "exit": rc, "t": int(time.time())}]
@@ -865,7 +891,11 @@ def cleanup():
         if not d:
             save(j, "done", "retag in library, nothing to clean")
         elif time.time() - j["swapped"] > SEED_DAYS * 86400:
-            _, err = arr("transmission.remove", "--id", str(d["torrent"]))
+            t, err = find_torrent(d)
+            if t:
+                _, err = arr("transmission.remove", "--id", str(t["id"]))
+            elif not err:
+                err = "torrent not found"
             if err:
                 print(f"{j['id']}: donor {d['torrent']} not removed: {err}", file=sys.stderr)
             else:
@@ -886,7 +916,20 @@ def cleanup():
             f.write(today)
 
 
+def resume_orphans():
+    for j in load_jobs():
+        if j["state"] == "merging":
+            out = j.get("out")
+            if out and os.path.exists(out) and os.stat(out).st_nlink == 1:
+                os.remove(out)  # half-written, never linked into the library
+            save(j, "ready", "previous run died mid-merge (restart?): partial output removed, merging again")
+        elif j["state"] == "verified" and j.get("base_stat") and j.get("out"):
+            st = argparse.Namespace(st_ino=j["base_stat"]["ino"], st_mtime=j["base_stat"]["mtime"])
+            swap(j, j["out"], st)  # library.swap refuses if the library file changed meanwhile
+
+
 def cmd_tick(a):
+    resume_orphans()
     step_jobs(None)
     cleanup()
     if in_window(a.window):
