@@ -2,6 +2,7 @@
 
 Slice 1 (sync proof): `probe FILE` and `merge BASE DONOR --out DIR`.
 Slice 4a: `enqueue FILE`, `status`, `step` (job files; donor search, add, audio-only fetch).
+Slice 4b: `work` (merge/retag, track order bel>rus>eng, library.swap, Plex scan), `choose JOB FILE`.
 Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates (handles, no URLs).
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
@@ -68,12 +69,12 @@ def run(cmd, logged=False):
 def probe(path):
     out = run([FFPROBE, "-v", "error", "-show_entries",
                "format=duration:stream=index,codec_type,codec_name,channels,sample_rate,"
-               "avg_frame_rate,width,height,start_time:stream_tags=language,title:stream_disposition=default",
+               "avg_frame_rate,width,height,start_time:stream_tags=language,title:stream_disposition=default,forced",
                "-of", "json", path], logged=True)
     j = json.loads(out)
     streams = []
     for s in j["streams"]:
-        if s["codec_type"] not in ("video", "audio"):
+        if s["codec_type"] not in ("video", "audio", "subtitle"):
             continue
         if s["codec_type"] == "video" and s.get("avg_frame_rate") in (None, "0/0"):
             continue  # cover art
@@ -82,7 +83,7 @@ def probe(path):
             "channels": s.get("channels"), "sample_rate": int(s.get("sample_rate", 0)) or None,
             "fps": s.get("avg_frame_rate"), "size": f'{s.get("width")}x{s.get("height")}' if s.get("width") else None,
             "language": s.get("tags", {}).get("language"), "title": s.get("tags", {}).get("title"),
-            "default": bool(s.get("disposition", {}).get("default")),
+            "default": bool(s.get("disposition", {}).get("default")), "forced": bool(s.get("disposition", {}).get("forced")),
         })
     return {"path": path, "duration": float(j["format"]["duration"]), "streams": streams}
 
@@ -293,6 +294,27 @@ def decide(bp, dp, bref, dref, win):
     return v
 
 
+LANG_RANK = {"bel": 0, "rus": 1, "eng": 2}
+
+
+def order_args(tracks):
+    """tracks: [(file_no, stream, lang)] for audio; video first, audio bel > rus > eng > rest (stable),
+    exactly one default audio (the first), subs never default or forced."""
+    aud = sorted(tracks, key=lambda t: LANG_RANK.get(t[2], 3))
+    return aud, [f"{fno}:{st['index']}" for fno, st, _ in aud]
+
+
+def flag_args(p, first_audio):
+    """Per-file mkvmerge flags for p's tracks: default only on first_audio, no forced anywhere."""
+    out = []
+    for st in p["streams"]:
+        if st["type"] == "video":
+            continue
+        dflt = "yes" if st is first_audio else "no"
+        out += ["--default-track-flag", f"{st['index']}:{dflt}", "--forced-display-flag", f"{st['index']}:no"]
+    return out
+
+
 def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
     """mkvmerge: base video + all base audio, then donor tracks delayed by offset (re-encoded if stretched)."""
     donor_path, donor_ids = dp["path"], [audio(dp)[i]["index"] for i in dtracks]
@@ -307,14 +329,14 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
         run(cmd + [donor_path], logged=True)
         donor_ids = list(range(len(dtracks)))
     ms = int(round(offset * 1000))
-    cmd = [MKVMERGE, "-q", "-o", out]
-    first = True
-    for s in audio(bp):
-        cmd += ["--default-track-flag", f'{s["index"]}:{"yes" if first else "no"}']
-        first = False
-    cmd += [bp["path"], "-D", "-S", "-B", "-M", "--no-chapters", "-a", ",".join(map(str, donor_ids))]
-    for tid, lang in zip(donor_ids, dlangs):
-        cmd += ["--sync", f"{tid}:{ms}", "--default-track-flag", f"{tid}:no"]
+    dstreams = [{"index": tid, "type": "audio"} for tid in donor_ids]
+    aud, order = order_args([(0, st, st["language"]) for st in audio(bp)] + [(1, st, lang) for st, lang in zip(dstreams, dlangs)])
+    vid = [f"0:{st['index']}" for st in bp["streams"] if st["type"] == "video"]
+    cmd = [MKVMERGE, "-q", "-o", out, "--track-order", ",".join(vid + order)]
+    cmd += flag_args(bp, aud[0][1]) + [bp["path"], "-D", "-S", "-B", "-M", "--no-chapters", "-a", ",".join(map(str, donor_ids))]
+    for st, lang in zip(dstreams, dlangs):
+        tid = st["index"]
+        cmd += ["--sync", f"{tid}:{ms}", "--default-track-flag", f"{tid}:{'yes' if st is aud[0][1] else 'no'}"]
         if lang:
             cmd += ["--language", f"{tid}:{lang}"]
     cmd.append(donor_path)
@@ -322,11 +344,18 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
     os.chmod(out, 0o664)
 
 
-def verify(out, bref, nbase, dref_out, duration):
+def out_audio_pos(bp, dlangs, bref, dref_slot):
+    """Output audio positions of the base ref and the donor ref after order_args reordering."""
+    tracks = [("b", i, st["language"]) for i, st in enumerate(audio(bp))] + [("d", k, lang) for k, lang in enumerate(dlangs)]
+    srt = sorted(tracks, key=lambda t: LANG_RANK.get(t[2], 3))
+    return srt.index(next(t for t in srt if t[:2] == ("b", bref))), srt.index(next(t for t in srt if t[:2] == ("d", dref_slot)))
+
+
+def verify(out, bref, dref, duration):
     """Re-probe the output, start delays honoured: residual offset base-ref vs donor-ref per window."""
     res = []
     for t in windows(duration, 30):
-        o, c = refine(out, bref, out, nbase + dref_out, t, 0.0, 1.0, pad=True)
+        o, c = refine(out, bref, out, dref, t, 0.0, 1.0, pad=True)
         res.append({"t": round(t, 1), "residual": round(o, 4), "corr": round(c, 2)})
     return res
 
@@ -374,7 +403,6 @@ def merge(a, report):
     dlangs = a.donor_langs.split(",") if a.donor_langs else [audio(dp)[i]["language"] for i in dtracks]
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, a.name or os.path.splitext(os.path.basename(a.base))[0] + ".langrepack.mkv")
-    nbase = len(audio(bp))
     if dref not in dtracks:
         dtracks.append(dref)  # the verify needs it; dropped again below would complicate, so keep it
         dlangs.append(audio(dp)[dref]["language"])
@@ -382,7 +410,8 @@ def merge(a, report):
     with tempfile.TemporaryDirectory(dir=a.out) as tmp:
         for attempt in (1, 2):
             mux(bp, dp, dtracks, dlangs, offset, v["stretch"], out, tmp)
-            chk = verify(out, bref, nbase, dtracks.index(dref), bp["duration"])
+            ob, od = out_audio_pos(bp, dlangs, bref, dtracks.index(dref))
+            chk = verify(out, ob, od, bp["duration"])
             # a peak at the edge of the +/-SPAN search means no match in that window
             good = [r["residual"] for r in chk if abs(r["residual"]) < SPAN - 0.01]
             resid = float(np.median(good)) if good else None
@@ -681,6 +710,129 @@ def cmd_step(a):
     return cmd_status(a)
 
 
+# --- work (slice 4b): CPU steps for ready/retag jobs, then library.swap and a Plex scan. Run in the window.
+OUT_DIR = os.environ.get("LANGREPACK_OUT", "/srv/media/Transmission/repack/out")
+MAX_CRASHES = 2
+
+
+def needs_retag(p):
+    aud = audio(p)
+    ranks = [LANG_RANK.get(s["language"], 3) for s in aud]
+    subs = [s for s in p["streams"] if s["type"] == "subtitle"]
+    one_default = [s["default"] for s in aud] == [True] + [False] * (len(aud) - 1)
+    forced = any(s["forced"] for s in aud) or any(s["default"] or s["forced"] for s in subs)
+    return ranks != sorted(ranks) or not one_default or forced
+
+
+def retag(p, out):
+    aud, order = order_args([(0, st, st["language"]) for st in audio(p)])
+    vid = [f"0:{st['index']}" for st in p["streams"] if st["type"] == "video"]
+    run([MKVMERGE, "-q", "-o", out, "--track-order", ",".join(vid + order)] + flag_args(p, aud[0][1]) + [p["path"]], logged=True)
+    os.chmod(out, 0o664)
+
+
+def pick_donor(j):
+    """(file, donor_tracks, donor_langs) or (None, reason) for review. One rus track; eng too if the base lacks it."""
+    files = j["donor"]["files"]
+    aud = [f for f in files if f.lower().endswith(AUDIO_EXT)]
+    if aud:
+        rus = [f for f in aud if not re.search(r"\beng", f, re.I)]
+        dub = [f for f in rus if re.search(r"dub|дубл", f, re.I)]
+        pick = dub if len(dub) == 1 else rus if len(rus) == 1 else None
+        if not pick:
+            return None, f"{len(rus)} Russian audio files, none clearly the dub: langrepack choose {j['id']} FILE"
+        return (pick[0], [0], ["rus"]), None
+    p = probe(files[0])
+    da = audio(p)
+    rus = [i for i, s in enumerate(da) if s["language"] == "rus"]
+    dub = [i for i in rus if re.search(r"dub|дубл", da[i]["title"] or "", re.I)]
+    pick = dub[:1] if dub else rus if len(rus) == 1 else []
+    if not pick:
+        return None, f"{len(rus)} Russian tracks in {os.path.basename(files[0])}, none titled as the dub"
+    eng = [i for i, s in enumerate(da) if s["language"] == "eng"]
+    tracks = pick + (eng[:1] if eng and "eng" not in j["audio"] else [])
+    return (files[0], tracks, [da[i]["language"] for i in tracks]), None
+
+
+def swap(j, out, st):
+    r, err = arr("library.swap", "--old", j["path"], "--new", out, "--expect-inode", str(st.st_ino),
+                 "--expect-mtime", str(int(st.st_mtime)), timeout=600)
+    if err:
+        return save(j, "review", f"swap refused, library unchanged: {err}")
+    _, perr = arr("plex.scan", "--path", os.path.dirname(j["path"]))
+    j["swapped"] = int(time.time())
+    note = f"in library (inode {r['new']['inode']}), old kept at {r['old']['keptAt']}"
+    save(j, "swapped", note + (f"; plex.scan failed: {perr}" if perr else ""))
+
+
+def work_one(j):
+    st = os.stat(j["path"])
+    if st.st_mode & 0o777 != 0o664 or grp_name(st.st_gid) != "media":
+        return save(j, "review", f"library file is {st.st_mode & 0o777:o} {grp_name(st.st_gid)}, swap needs 664 media")
+    out_dir = os.path.join(OUT_DIR, j["id"])
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, os.path.splitext(os.path.basename(j["path"]))[0] + ".mkv")
+    if j["state"] == "retag":
+        p = probe(j["path"])
+        if not needs_retag(p):
+            return save(j, "done", "order and flags already right")
+        retag(p, out)
+        return swap(j, out, st)
+    if j.get("choice"):
+        pick = (j["choice"], [0], ["rus"])
+    else:
+        pick, why = pick_donor(j)
+        if not pick:
+            return save(j, "review", why)
+    a = argparse.Namespace(base=j["path"], donor=pick[0], out=out_dir, name=os.path.basename(out), base_ref=None,
+                           donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
+                           window=60, dry_run=False)
+    save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
+    rc = cmd_merge(a)
+    j["merges"] = j.get("merges", []) + [{"donor": pick[0], "exit": rc, "t": int(time.time())}]
+    if rc == 0:
+        save(j, "verified", "merged and verified")
+        return swap(j, out, st)
+    if rc == 3:
+        return drop_donor(j, "no confident sync with this donor")
+    if rc == 5 and sum(m["exit"] == 5 for m in j["merges"]) < MAX_CRASHES:
+        return save(j, "ready", "merge crashed, will retry (see repack/logs)")
+    save(j, "review", f"merge exit {rc} (different cut or verify failed; see repack/logs)")
+
+
+def grp_name(gid):
+    import grp
+    try:
+        return grp.getgrgid(gid).gr_name
+    except KeyError:
+        return str(gid)
+
+
+def cmd_work(a):
+    for j in load_jobs(a.ids):
+        if j["state"] in ("ready", "retag"):
+            log_job = j["id"]
+            try:
+                work_one(j)
+            except Exception as e:
+                save(j, "review", f"crash in work: {type(e).__name__}: {e}"[:300])
+                print(f"{log_job}: crash\n{traceback.format_exc()}", file=sys.stderr)
+    return cmd_status(a)
+
+
+def cmd_choose(a):
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] != "review" or not j.get("donor"):
+        print("no such job in review with a donor", file=sys.stderr)
+        return 2
+    if a.file not in j["donor"].get("files", []):
+        print("file is not one of the donor's files:\n" + "\n".join(j["donor"].get("files", [])), file=sys.stderr)
+        return 2
+    j["choice"] = a.file
+    save(j, "ready", f"chosen by hand: {os.path.basename(a.file)}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="langrepack")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -720,6 +872,14 @@ def main():
     sp.add_argument("ids", nargs="*", help="job ids (default: all)")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_step)
+    w = sub.add_parser("work", help="CPU steps (run in the window): merge ready jobs, retag, swap into the library")
+    w.add_argument("ids", nargs="*", help="job ids (default: all ready/retag)")
+    w.add_argument("--json", action="store_true")
+    w.set_defaults(fn=cmd_work)
+    c = sub.add_parser("choose", help="pick the donor audio file for a job in review")
+    c.add_argument("id")
+    c.add_argument("file")
+    c.set_defaults(fn=cmd_choose)
     a = ap.parse_args()
     sys.exit(a.fn(a) or 0)
 
