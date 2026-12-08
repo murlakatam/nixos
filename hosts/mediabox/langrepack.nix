@@ -42,8 +42,8 @@ in {
       description = "langrepack worker";
     };
 
-    # Job files, logs and outputs: the worker writes them via group media, eugene (owner) can inspect and `choose`.
-    systemd.tmpfiles.rules = map (d: "d ${repack}/${d} 2775 eugene media -") ["jobs" "logs" "out"];
+    # repack/{jobs,logs,out} are made by the tool itself (eugene created them 775 by hand). No tmpfiles rule:
+    # tmpfiles refuses paths under Transmission/ (owner transmission) -> repack/ (owner eugene) as an unsafe transition.
 
     systemd.services.langrepack = {
       description = "langrepack tick: fetch donor audio, merge in the window, swap via arr-tools";
