@@ -1,4 +1,4 @@
-"""arr-tools: allowlisted Radarr/Transmission/Plex/Prowlarr calls for agents, without giving them the keys.
+"""arr-tools: allowlisted Radarr/Sonarr/Transmission/Plex/Prowlarr calls for agents, without giving them the keys.
 
 `arr-tools serve` runs as its own (systemd DynamicUser) user, reads the keys from
 $CREDENTIALS_DIRECTORY and answers one JSON request per connection on a unix socket.
@@ -60,8 +60,11 @@ class OpError(Exception):
 # ---- upstream -------------------------------------------------------------
 
 
-class Radarr:
-    def __init__(self, url, key):
+class Arr:
+    """Radarr or Sonarr (same v3 API shape)."""
+
+    def __init__(self, name, url, key):
+        self.name = name
         self.url = url.rstrip("/")
         self.key = key
 
@@ -85,9 +88,9 @@ class Radarr:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
-            raise OpError(f"radarr HTTP {e.code}: {upstream_message(e)}") from None
+            raise OpError(f"{self.name} HTTP {e.code}: {upstream_message(e)}") from None
         except urllib.error.URLError as e:
-            raise OpError(f"radarr unreachable: {type(e.reason).__name__}") from None
+            raise OpError(f"{self.name} unreachable: {type(e.reason).__name__}") from None
 
 
 class Plex:
@@ -633,6 +636,170 @@ def op_library_swap(lock, args):
             "new": {"path": final, "inode": nst.st_ino, "size": nst.st_size, "from": new}}
 
 
+# ---- slice 4: Sonarr (series, episodes, queue, add, import, rescan) ----------
+
+EPISODE_SPEC = re.compile(r"(?i)S(\d{1,3})((?:E\d{1,4})+)")
+
+
+def series_view(s, profiles):
+    stats = s.get("statistics") or {}
+    return {**pick(s, "id", "title", "year", "tvdbId", "imdbId", "monitored", "status", "path", "qualityProfileId"),
+            "qualityProfile": profiles.get(s.get("qualityProfileId")),
+            "episodeFileCount": stats.get("episodeFileCount"), "episodeCount": stats.get("episodeCount")}
+
+
+def op_sonarr_series(sonarr, args):
+    """Series already in Sonarr, by TVDB id or title substring."""
+    tvdb, title = args.get("tvdb"), args.get("title")
+    if (tvdb is None) == (title is None):
+        raise OpError("give exactly one of tvdb, title")
+    if tvdb is not None:
+        series = sonarr.get("series", tvdbId=positive_int(args, "tvdb"))
+    else:
+        if not isinstance(title, str) or not title.strip():
+            raise OpError("title must be a non-empty string")
+        series = [s for s in sonarr.get("series") if title.lower() in str(s.get("title", "")).lower()]
+    profiles = {p["id"]: p["name"] for p in sonarr.get("qualityprofile")}
+    return [series_view(s, profiles) for s in series]
+
+
+def op_sonarr_lookup(sonarr, args):
+    """Search TVDB through Sonarr (to find the tvdb id for add-series)."""
+    term = args.get("term")
+    if not isinstance(term, str) or not term.strip():
+        raise OpError("term must be a non-empty string")
+    return [{**pick(s, "title", "year", "tvdbId", "imdbId", "network", "status"),
+             "seasons": len(s.get("seasons") or []), "inSonarr": bool(s.get("id"))}
+            for s in sonarr.get("series/lookup", term=term)[:25]]
+
+
+def op_sonarr_add_series(sonarr, args):
+    """Add by TVDB id with an existing quality profile and root folder; monitored, season
+    folders, no search (files come from manual import or the user's own grab)."""
+    tvdb = positive_int(args, "tvdb")
+    profiles = {str(p.get("name")): p.get("id") for p in sonarr.get("qualityprofile")}
+    roots = [str(r.get("path", "")).rstrip("/") for r in sonarr.get("rootfolder")]
+    profile, root = args.get("profile"), args.get("root")
+    if profile not in profiles:
+        raise OpError(f"unknown profile {profile!r}; known: {sorted(profiles)}")
+    if not isinstance(root, str) or root.rstrip("/") not in roots:
+        raise OpError(f"unknown root folder {root!r}; known: {roots}")
+    if sonarr.get("series", tvdbId=tvdb):
+        raise OpError(f"tvdb {tvdb} is already in Sonarr (see sonarr.series)")
+    found = [s for s in sonarr.get("series/lookup", term=f"tvdb:{tvdb}") if s.get("tvdbId") == tvdb]
+    if not found:
+        raise OpError(f"tvdb {tvdb} not found by Sonarr's lookup")
+    body = {**found[0], "qualityProfileId": profiles[profile], "rootFolderPath": root.rstrip("/"),
+            "monitored": True, "seasonFolder": True,
+            "addOptions": {"monitor": "all", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}}
+    s = sonarr.post("series", body)
+    return series_view(s, {v: k for k, v in profiles.items()})
+
+
+def op_sonarr_episodes(sonarr, args):
+    sid = positive_int(args, "series")
+    eps = sonarr.get("episode", seriesId=sid)
+    return [pick(e, "id", "seasonNumber", "episodeNumber", "title", "airDate", "hasFile", "monitored", "episodeFileId")
+            for e in sorted(eps, key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))]
+
+
+def op_sonarr_queue(sonarr, args):
+    q = sonarr.get("queue", pageSize=500, includeUnknownSeriesItems="true")
+    out = []
+    for r in q.get("records", []):
+        item = pick(r, "id", "seriesId", "episodeId", "seasonNumber", "title", "status", "trackedDownloadStatus",
+                    "trackedDownloadState", "size", "sizeleft", "timeleft", "estimatedCompletionTime",
+                    "downloadClient", "downloadId", "protocol", "indexer", "outputPath", "errorMessage")
+        item["languages"] = names(r.get("languages"))
+        item["quality"] = (r.get("quality") or {}).get("quality", {}).get("name")
+        item["statusMessages"] = [
+            {"title": s.get("title"), "messages": s.get("messages", [])}
+            for s in r.get("statusMessages", [])
+        ]
+        out.append(item)
+    return {"totalRecords": q.get("totalRecords"), "records": out}
+
+
+def sonarr_candidates(sonarr, folder):
+    return sonarr.get("manualimport", folder=folder, filterExistingFiles="true")
+
+
+def op_sonarr_manual_import_scan(sonarr, args):
+    folder = under(args.get("folder"), IMPORT_ROOTS, "folder")
+    out = []
+    for c in sonarr_candidates(sonarr, folder):
+        s = c.get("series") or {}
+        out.append({
+            **pick(c, "path", "relativePath", "size", "releaseGroup", "downloadId", "seasonNumber"),
+            "seriesId": s.get("id"), "seriesTitle": s.get("title"),
+            "episodes": [f"S{e.get('seasonNumber', 0):02d}E{e.get('episodeNumber', 0):02d}" for e in c.get("episodes") or []],
+            "quality": (c.get("quality") or {}).get("quality", {}).get("name"),
+            "languages": names(c.get("languages")),
+            "rejections": [r.get("reason") for r in c.get("rejections") or []],
+        })
+    return out
+
+
+def parse_file_spec(spec):
+    """"PATH" or "PATH=S01E02[E03...]" -> (path, (season, [episodes]) or None)."""
+    if not isinstance(spec, str):
+        raise OpError("each file must be a string: PATH or PATH=S01E02")
+    path, _, ep = spec.rpartition("=")
+    m = EPISODE_SPEC.fullmatch(ep) if path else None
+    if not m:
+        return under(spec, IMPORT_ROOTS, "file"), None
+    return under(path, IMPORT_ROOTS, "file"), (int(m.group(1)), [int(n) for n in m.group(2).upper().split("E")[1:]])
+
+
+def op_sonarr_manual_import(sonarr, args):
+    """Import files Sonarr itself found in the folder (quality/languages from its scan), into the
+    given series, at the given episodes (PATH=S01E02) or Sonarr's own match. Copy mode = hardlink."""
+    sid = positive_int(args, "series")
+    folder = under(args.get("folder"), IMPORT_ROOTS, "folder")
+    files = args.get("files")
+    if not isinstance(files, list) or not files:
+        raise OpError("files must be a non-empty list: PATH or PATH=S01E02")
+    specs = dict(parse_file_spec(f) for f in files)
+    if len(specs) != len(files):
+        raise OpError("a file is listed twice")
+    found = {os.path.normpath(c.get("path", "")): c for c in sonarr_candidates(sonarr, folder)}
+    missing = sorted(p for p in specs if p not in found)
+    if missing:
+        raise OpError(f"not in Sonarr's scan of the folder (already imported, or not a video?): {missing}")
+    by_num = {(e.get("seasonNumber"), e.get("episodeNumber")): e.get("id") for e in sonarr.get("episode", seriesId=sid)}
+    out, used = [], set()
+    for path, spec in sorted(specs.items()):
+        c = found[path]
+        if spec:
+            season, nums = spec
+            unknown = [n for n in nums if (season, n) not in by_num]
+            if unknown:
+                raise OpError(f"{path}: no episode S{season:02d}E{unknown[0]:02d} in series {sid} (see sonarr.episodes)")
+            ids = [by_num[(season, n)] for n in nums]
+        else:
+            if (c.get("series") or {}).get("id") != sid or not c.get("episodes"):
+                raise OpError(f"{path}: Sonarr did not match it to series {sid}; give PATH=S01E02")
+            season = c.get("seasonNumber")
+            ids = [e.get("id") for e in c["episodes"]]
+        if used & set(ids):
+            raise OpError(f"{path}: an episode is already given to another file")
+        used |= set(ids)
+        out.append({"path": c["path"], "seriesId": sid, "seasonNumber": season, "episodeIds": ids,
+                    "quality": c.get("quality"), "languages": c.get("languages") or [],
+                    "releaseGroup": c.get("releaseGroup"), "downloadId": c.get("downloadId"),
+                    "indexerFlags": c.get("indexerFlags", 0),
+                    "releaseType": "multiEpisode" if len(ids) > 1 else "singleEpisode"})
+    return command_view(sonarr.post("command", {"name": "ManualImport", "importMode": "copy", "files": out}))
+
+
+def op_sonarr_rescan(sonarr, args):
+    return command_view(sonarr.post("command", {"name": "RescanSeries", "seriesId": positive_int(args, "series")}))
+
+
+def op_sonarr_command(sonarr, args):
+    return command_view(sonarr.get(f"command/{positive_int(args, 'id')}"))
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
@@ -650,6 +817,15 @@ OPS = {
     "transmission.unlimit": ("transmission", op_transmission_unlimit),
     "transmission.remove": ("transmission", op_transmission_remove),
     "library.swap": ("library", op_library_swap),
+    "sonarr.series": ("sonarr", op_sonarr_series),
+    "sonarr.lookup": ("sonarr", op_sonarr_lookup),
+    "sonarr.add-series": ("sonarr", op_sonarr_add_series),
+    "sonarr.episodes": ("sonarr", op_sonarr_episodes),
+    "sonarr.queue": ("sonarr", op_sonarr_queue),
+    "sonarr.manual-import.scan": ("sonarr", op_sonarr_manual_import_scan),
+    "sonarr.manual-import": ("sonarr", op_sonarr_manual_import),
+    "sonarr.rescan": ("sonarr", op_sonarr_rescan),
+    "sonarr.command": ("sonarr", op_sonarr_command),
 }
 
 
@@ -705,7 +881,8 @@ def serve():
     srv = Server(SOCK, Handler)
     os.chmod(SOCK, 0o666)  # the SO_PEERCRED allowlist is the gate
     srv.allowed = allowed
-    srv.radarr = Radarr(os.environ["RADARR_URL"], key)
+    srv.radarr = Arr("radarr", os.environ["RADARR_URL"], key)
+    srv.sonarr = Arr("sonarr", os.environ["SONARR_URL"], credential("sonarr-apikey"))
     srv.transmission = Transmission(os.environ["TRANSMISSION_URL"], credential("transmission-username"),
                                     credential("transmission-password"))
     srv.plex = Plex(os.environ["PLEX_URL"], credential("plex-token"))
@@ -738,7 +915,7 @@ def call(op, args):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Transmission/Plex/Prowlarr calls (no keys needed).")
+    p = argparse.ArgumentParser(prog="arr-tools", description="Allowlisted Radarr/Sonarr/Transmission/Plex/Prowlarr calls (no keys needed).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the daemon (systemd only)")
     m = sub.add_parser("radarr.movie", help="Radarr movie by TMDB id")
@@ -779,6 +956,30 @@ def main():
     s.add_argument("--new", required=True, help="file under /srv/media/Transmission/repack (chmod 664)")
     s.add_argument("--expect-inode", dest="expect_inode", type=int, required=True, help="old's inode at probe time")
     s.add_argument("--expect-mtime", dest="expect_mtime", type=int, required=True, help="old's mtime (s) at probe time")
+    s = sub.add_parser("sonarr.series", help="series already in Sonarr")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--tvdb", type=int)
+    g.add_argument("--title", help="case-insensitive substring")
+    s = sub.add_parser("sonarr.lookup", help="search TVDB through Sonarr (tvdb id for add-series)")
+    s.add_argument("--term", required=True)
+    s = sub.add_parser("sonarr.add-series", help="add a series (monitored, season folders, no search)")
+    s.add_argument("--tvdb", type=int, required=True)
+    s.add_argument("--profile", required=True, help="quality profile name (an error lists them)")
+    s.add_argument("--root", required=True, help="Sonarr root folder (an error lists them)")
+    s = sub.add_parser("sonarr.episodes", help="episodes of one series: id, season/number, hasFile")
+    s.add_argument("--series", type=int, required=True)
+    sub.add_parser("sonarr.queue", help="Sonarr download queue")
+    s = sub.add_parser("sonarr.manual-import.scan", help="what Sonarr would import from a download folder")
+    s.add_argument("--folder", required=True, help="under /srv/media/Transmission/{complete,repack}")
+    s = sub.add_parser("sonarr.manual-import", help="import files (hardlink) into a Sonarr series")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--folder", required=True, help="folder Sonarr scans (as in manual-import.scan)")
+    s.add_argument("--file", dest="files", action="append", required=True,
+                   help="PATH (Sonarr's own match) or PATH=S01E02[E03] (repeatable)")
+    s = sub.add_parser("sonarr.rescan", help="rescan one series' folder")
+    s.add_argument("--series", type=int, required=True)
+    s = sub.add_parser("sonarr.command", help="status of a Sonarr command (from import/rescan)")
+    s.add_argument("--id", type=int, required=True)
     a = p.parse_args()
     if a.cmd == "serve":
         serve()

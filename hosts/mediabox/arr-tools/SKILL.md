@@ -1,11 +1,11 @@
 ---
 name: arr-tools
-description: Use Radarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
+description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, manual import with episode mapping, rescan; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
 ---
 
 # arr-tools (mediabox)
 
-`arr-tools` talks to a local daemon that holds the Radarr API key, the Transmission RPC login, the Plex token and the Prowlarr API key.
+`arr-tools` talks to a local daemon that holds the Radarr and Sonarr API keys, the Transmission RPC login, the Plex token and the Prowlarr API key.
 You never see or need them.
 Only user `eugene` may call it. Every call is logged: `journalctl -u arr-tools`.
 
@@ -72,6 +72,28 @@ torrent hash (not shown by transmission.list; match by name). Tracker URLs are n
 and any URL that looks like it carries a passkey shows as `[redacted-url]`. A Transmission auth
 error is not retried (the RPC locks out after ~10 failures): report it to the user, don't loop.
 
+## Sonarr (TV)
+
+```sh
+arr-tools sonarr.series --tvdb <tvdbId> | --title "little disasters"  # already in Sonarr: id, path, qualityProfile, episode counts
+arr-tools sonarr.lookup --term "Little Disasters"   # TVDB via Sonarr: title, year, tvdbId, seasons, inSonarr
+arr-tools sonarr.add-series --tvdb <tvdbId> --profile "HD - 720p/1080p" --root "/srv/media/Media/TV Shows/Regular"
+                                       # monitored, season folders, NO search; a wrong profile/root lists the valid ones
+arr-tools sonarr.episodes --series 12  # id, seasonNumber, episodeNumber, title, hasFile
+arr-tools sonarr.queue
+arr-tools sonarr.manual-import.scan --folder "/srv/media/Transmission/complete/tv-sonarr/<torrent dir>"
+                                       # path, seriesId/seriesTitle, episodes ["S01E02"], quality, languages, rejections
+arr-tools sonarr.manual-import --series 12 --folder <dir> --file "<path>=S01E01" --file "<path>=S01E02E03"
+arr-tools sonarr.rescan --series 12
+arr-tools sonarr.command --id 1234
+```
+
+- `--file PATH` alone uses Sonarr's own match (refused unless it matched that series); `PATH=S01E02`
+  sets the episode yourself (files named "Show 1.avi" etc. that Sonarr cannot parse).
+- Same rules as Radarr: only from `complete/` or `repack/`, only files in Sonarr's scan, hardlink,
+  poll `sonarr.command`, then `plex.scan` the series folder if Plex did not pick it up.
+- Kids or Regular root: ask the user if unsure.
+
 Output is JSON: `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
 Exit code 0 ok, 1 op error, 2 daemon unreachable.
 
@@ -97,7 +119,7 @@ arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
 ## Not available (on purpose)
 
 Deleting, editing indexers / download clients / settings, raw API calls, reading keys.
-Profile change, release push, Sonarr. Transmission changes outside `repack/`. Need another op? Propose it as a PR to
+Profile change, release push, deleting or editing series. Transmission changes outside `repack/`. Need another op? Propose it as a PR to
 hosts/mediabox/arr-tools/ for the user's review; don't work around the daemon.
 
 ## Rules

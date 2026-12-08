@@ -1,8 +1,8 @@
-# arr-tools: rootless, allowlisted Radarr/Transmission/Plex/Prowlarr calls for agents running as eugene.
+# arr-tools: rootless, allowlisted Radarr/Sonarr/Transmission/Plex/Prowlarr calls for agents running as eugene.
 # The daemon (own DynamicUser) holds the keys; agents use the `arr-tools` CLI over a unix socket,
 # gated by SO_PEERCRED uid. Design: ~/migration/docs/arr-tools-design.md (slice 1: read-only Radarr;
 # slice 1b: read-only Transmission; slice 2: Radarr import/rescan, Transmission files, Plex scan;
-# slice 3: Prowlarr search + donor torrents in Transmission/repack).
+# slice 3: Prowlarr search + donor torrents in Transmission/repack; slice 4: Sonarr).
 # Audit log: journalctl -u arr-tools.
 {
   config,
@@ -13,6 +13,7 @@
   # sops key -> credential name inside the unit
   credNames = {
     "arr-radarr-apikey" = "radarr-apikey";
+    "arr-sonarr-apikey" = "sonarr-apikey";
     "transmission-username" = "transmission-username";
     "transmission-password" = "transmission-password";
     "plex-token" = "plex-token";
@@ -27,12 +28,13 @@ in {
   sops.secrets = lib.genAttrs creds (_: {restartUnits = ["arr-tools.service"];});
 
   systemd.services.arr-tools = {
-    description = "arr-tools: allowlisted Radarr/Transmission/Plex/Prowlarr calls over /run/arr-tools/sock";
+    description = "arr-tools: allowlisted Radarr/Sonarr/Transmission/Plex/Prowlarr calls over /run/arr-tools/sock";
     wantedBy = ["multi-user.target"];
-    after = ["radarr.service" "transmission.service" "plex.service" "prowlarr.service"];
+    after = ["radarr.service" "sonarr.service" "transmission.service" "plex.service" "prowlarr.service"];
     environment = {
       ARR_TOOLS_USERS = "eugene";
       RADARR_URL = "http://127.0.0.1:${toString config.services.radarr.settings.server.port}";
+      SONARR_URL = "http://127.0.0.1:${toString config.services.sonarr.settings.server.port}";
       TRANSMISSION_URL = "http://127.0.0.1:${toString config.services.transmission.settings.rpc-port}/transmission/rpc";
       PLEX_URL = "http://127.0.0.1:32400";
       PROWLARR_URL = "http://127.0.0.1:${toString config.services.prowlarr.settings.server.port}";
