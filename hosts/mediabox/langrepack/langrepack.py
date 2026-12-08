@@ -882,8 +882,35 @@ def cmd_choose(a):
 # User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
 
 
+OVERRIDE = os.path.join(JOBS, ".override")  # epoch seconds: CPU work allowed outside the window until then
+
+
+def override_until():
+    try:
+        with open(OVERRIDE) as f:
+            return float(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 def in_window(window):
-    return window == "always" or 9 <= time.localtime().tm_hour < 20
+    return window == "always" or 9 <= time.localtime().tm_hour < 20 or time.time() < override_until()
+
+
+def cmd_override(a):
+    """One-off: the room is free, so let the timer merge outside the window for a few hours (0 = cancel)."""
+    if a.hours <= 0:
+        if os.path.exists(OVERRIDE):
+            os.remove(OVERRIDE)
+        print("override off: merges only 09:00-20:00")
+        return 0
+    until = time.time() + a.hours * 3600
+    tmp = OVERRIDE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(str(int(until)))
+    os.chmod(tmp, 0o664)
+    os.replace(tmp, OVERRIDE)
+    print(f"override on until {time.strftime('%a %H:%M', time.localtime(until))}: the timer merges outside the window until then")
 
 
 def cleanup():
@@ -945,6 +972,8 @@ def cmd_tick(a):
                     save(j, "review", f"crash in work: {type(e).__name__}: {e}"[:300])
                     traceback.print_exc()
                 break  # one CPU job per tick; the next tick takes the next one
+    if a.window == "daytime" and time.time() < override_until():
+        print(f"override: merging outside the window until {time.strftime('%H:%M', time.localtime(override_until()))}")
     return cmd_status(argparse.Namespace(json=False))
 
 
@@ -1000,6 +1029,9 @@ def main():
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
     tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
     tk.set_defaults(fn=cmd_tick)
+    o = sub.add_parser("override", help="one-off: allow merges outside 09:00-20:00 for N hours (room is free); 0 cancels")
+    o.add_argument("hours", type=float)
+    o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
     if a.cmd in ("enqueue", "step", "work", "choose", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
