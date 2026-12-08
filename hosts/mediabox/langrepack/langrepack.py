@@ -451,7 +451,7 @@ def merge(a, report):
 ARR_TOOLS = os.environ.get("LANGREPACK_ARR_TOOLS", "arr-tools")
 INDEXERS = {"base": "baravik", "donor": "rutracker.org"}
 JUNK_CAT = re.compile(r"^(PC|Console|Audio/MP3|Books|XXX)")
-JUNK_TITLE = re.compile(r"\bOST\b|\bMP3\b|саундтрек", re.I)
+JUNK_TITLE = re.compile(r"\bOST\b|\bMP3\b|саундтрек|soundtrack|\(Score\)|isolated score|\(tracks|tracks\+\.cue", re.I)
 CUT = re.compile(r"урезанн|режиссёрск|режиссерск|extended|director'?s cut|расширенн", re.I)
 DUB = re.compile(r"\bdub\b|дубляж|дублированн", re.I)
 MVO = re.compile(r"\b[MD]VO\b|многоголос|двухголос", re.I)
@@ -510,6 +510,9 @@ def score(kind, r, year):
     if re.search(r"\bENG\b|\beng\b", t):
         s += 5
         flags.append("eng")
+    if "ext-audio" not in flags:
+        # no separate audio files: the whole video is downloaded, so size counts (70 GB remux -14, 2 GB rip -0.4)
+        s -= min((r.get("size") or 0) / 1e9, 75) / 5
     return s, flags
 
 
