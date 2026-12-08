@@ -47,8 +47,12 @@ in {
       RuntimeDirectoryMode = "0755";
       Restart = "on-failure";
       # library.swap: write Media/ and repack/ as group media (dirs are root:media 2775).
+      # One RW mount for both: each ReadWritePaths entry is its own bind mount, and link()/rename()
+      # across mounts fail with EXDEV even on one filesystem. complete/ (also media-writable) stays
+      # RO; the rest of /srv/media isn't writable by group media. The code's root checks narrow further.
       SupplementaryGroups = ["media"];
-      ReadWritePaths = ["/srv/media/Media" "/srv/media/Transmission/repack"];
+      ReadWritePaths = ["/srv/media"];
+      ReadOnlyPaths = ["/srv/media/Transmission/complete"];
       UMask = "0002";
       # Hardening: talks to localhost only, sees no homes, no privileges.
       IPAddressDeny = "any";
