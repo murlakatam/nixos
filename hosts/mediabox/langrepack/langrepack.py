@@ -1,6 +1,7 @@
 """langrepack: add audio tracks from a donor release to a base release, in sync.
 
 Slice 1 (sync proof): `probe FILE` and `merge BASE DONOR --out DIR`.
+Slice 4a: `enqueue FILE`, `status`, `step` (job files; donor search, add, audio-only fetch).
 Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates (handles, no URLs).
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
@@ -454,7 +455,7 @@ def score(kind, r, year):
         s += 30
         flags.append("dub")
     elif MVO.search(t):
-        s += 15
+        s += 5  # a named MVO/DVO is known not to be the dub; unnamed packs often hold one
         flags.append("mvo")
     elif AVO.search(t):
         s -= 10
@@ -508,6 +509,178 @@ def cmd_search(a):
     return 0 if out else 1
 
 
+# --- queue (slice 4a): one JSON job file per library file; `step` advances jobs that need no CPU.
+# States (design section 5): need_rus -> donor_download -> ready; review when no donor works.
+JOBS = os.environ.get("LANGREPACK_JOBS", "/srv/media/Transmission/repack/jobs")
+MAX_IN_FLIGHT = 3          # donors downloading at once
+NO_META_DAYS = 1           # no file list after this: try the next donor
+STALL_DAYS = 7             # wanted files not complete after this: try the next donor
+AUDIO_EXT = (".mka", ".ac3", ".eac3", ".dts", ".aac", ".flac", ".m4a", ".mp3", ".wav", ".opus")
+
+
+def job_path(jid):
+    return os.path.join(JOBS, jid + ".json")
+
+
+def save(j, state=None, note=""):
+    if state:
+        j["state"] = state
+    j["updated"] = int(time.time())
+    j.setdefault("history", []).append({"t": j["updated"], "state": j["state"], "note": note})
+    os.makedirs(JOBS, exist_ok=True)
+    tmp = job_path(j["id"]) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(j, f, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o664)
+    os.replace(tmp, job_path(j["id"]))
+
+
+def load_jobs(ids=None):
+    if not os.path.isdir(JOBS):
+        return []
+    names = sorted(n[:-5] for n in os.listdir(JOBS) if n.endswith(".json"))
+    out = []
+    for n in names:
+        if not ids or n in ids:
+            with open(job_path(n), encoding="utf-8") as f:
+                out.append(json.load(f))
+    return out
+
+
+def guess_title(path):
+    """'Puss In Boots (2011)/x.mkv' or 'Title.2004.BDRip...mkv' -> (title, year)."""
+    for name in (os.path.basename(os.path.dirname(path)), os.path.splitext(os.path.basename(path))[0]):
+        m = re.match(r"^(.+?)[ .(\[]+((?:19|20)\d\d)\b", name)
+        if m:
+            return m.group(1).replace(".", " ").strip(), int(m.group(2))
+    return None, None
+
+
+def classify(p):
+    langs = {s["language"] for s in audio(p)}
+    if "bel" in langs:
+        return "retag" if "rus" in langs else "need_rus"
+    return "rus_only" if "rus" in langs else "confirm_lang"
+
+
+def cmd_enqueue(a):
+    path = os.path.realpath(a.file)
+    title, year = guess_title(path)
+    title, year = a.title or title, a.year or year
+    if not title:
+        print("no title in the folder or file name: pass --title and --year", file=sys.stderr)
+        return 2
+    jid = re.sub(r"[^\w.-]+", "_", os.path.splitext(os.path.basename(path))[0])[:100]
+    if os.path.exists(job_path(jid)):
+        print(f"job exists: {jid}", file=sys.stderr)
+        return 2
+    p = probe(path)
+    j = {"id": jid, "path": path, "title": title, "alt": a.alt or [], "year": year, "created": int(time.time()),
+         "audio": [s["language"] for s in audio(p)], "tried": [], "donor": None}
+    save(j, classify(p), "enqueued")
+    print(f"{jid}: {j['state']} (audio {','.join(j['audio'])}; {title} {year})")
+    return 0
+
+
+def cmd_status(a):
+    jobs = load_jobs()
+    if a.json:
+        print(json.dumps(jobs, ensure_ascii=False, indent=2))
+        return 0
+    for j in jobs:
+        d = j.get("donor") or {}
+        extra = f" torrent {d.get('torrent')} {d.get('progress', '')}" if d else ""
+        print(f"{j['state']:15} {j['id'][:60]:60}{extra}  {j['history'][-1]['note'][:80]}")
+    return 0
+
+
+def pick_files(files):
+    """Audio files only when the donor has external audio (dub ones if named), else the biggest video file."""
+    aud = [f for f in files if f["name"].lower().endswith(AUDIO_EXT)]
+    aud = [f for f in aud if not re.search(r"\b(UA|UKR)\b|укр", f["name"], re.I)] or aud
+    if aud:
+        dub = [f for f in aud if re.search(r"dub|дубл|\beng", f["name"], re.I)]
+        return dub or aud
+    return [max(files, key=lambda f: f["length"])]
+
+
+def next_donor(j):
+    """need_rus: search, take the best untried candidate, add it at a trickle."""
+    res, errs = [], []
+    for t in [j["title"]] + j["alt"]:
+        r, err = arr("prowlarr.search", "--query", f"{t} {j['year'] or ''}".strip(), "--indexer", INDEXERS["donor"])
+        if err:
+            errs.append(err)
+            continue
+        for c in r:
+            s, flags = score("donor", c, j["year"])
+            if s is not None and "dead" not in flags and "cut" not in flags and c["title"] not in j["tried"]:
+                res.append((s, flags, c))
+    if not res:
+        if errs:
+            return save(j, None, f"search failed, retry next step: {errs[0]}")
+        return save(j, "review", f"no donor left (tried {len(j['tried'])})")
+    s, flags, c = max(res, key=lambda x: x[0])
+    added, err = arr("transmission.add", "--release", c["handle"])
+    if err:
+        return save(j, None, f"add failed, retry next step: {err}")
+    j["tried"].append(c["title"])
+    j["donor"] = {"title": c["title"], "score": round(s, 1), "flags": flags, "torrent": added["id"],
+                  "added": int(time.time()), "selected": None}
+    log(f"{j['id']}: donor {added['id']} {c['title']}")
+    save(j, "donor_download", f"added torrent {added['id']} ({','.join(flags)})")
+
+
+def drop_donor(j, why):
+    _, err = arr("transmission.remove", "--id", str(j["donor"]["torrent"]))
+    save(j, "need_rus", f"{why}; removed torrent {j['donor']['torrent']}" + (f" (remove failed: {err})" if err else ""))
+
+
+def check_download(j):
+    d, tid = j["donor"], str(j["donor"]["torrent"])
+    age = (time.time() - d["added"]) / 86400
+    if d["selected"] is None:
+        r, err = arr("transmission.files", "--id", tid)
+        if err:
+            return save(j, None, f"files failed: {err}")
+        files = r.get("files") or []
+        if not files:
+            return drop_donor(j, "no metadata") if age > NO_META_DAYS else None
+        want = pick_files(files)
+        idx = {f["index"] for f in want}
+        rest = [f["index"] for f in files if f["index"] not in idx]
+        args = ["--wanted", ",".join(map(str, sorted(idx)))] + (["--unwanted", ",".join(map(str, rest))] if rest else [])
+        for op, extra in (("transmission.select", args), ("transmission.unlimit", [])):
+            _, err = arr(op, "--id", tid, *extra)
+            if err:
+                return save(j, None, f"{op} failed: {err}")
+        d["selected"] = [f["name"] for f in want]
+        d["downloadDir"] = r.get("downloadDir")
+        return save(j, None, f"selected {len(want)} of {len(files)} files, {sum(f['length'] for f in want) / 1e9:.1f} GB")
+    r, err = arr("transmission.list")
+    t = next((x for x in r or [] if x["id"] == d["torrent"]), None)
+    if t is None:
+        return save(j, "need_rus", f"torrent {tid} gone" if not err else f"list failed: {err}")
+    d["progress"] = f"{100 - 100 * t['leftUntilDone'] / max(t['sizeWhenDone'], 1):.0f}%"
+    if t["leftUntilDone"] == 0:
+        d["files"] = [os.path.join(d["downloadDir"], n) for n in d["selected"]]
+        return save(j, "ready", f"donor complete: {len(d['files'])} files")
+    if age > STALL_DAYS:
+        return drop_donor(j, f"stalled at {d['progress']} after {STALL_DAYS} days")
+    save(j, None, f"downloading {d['progress']}")
+
+
+def cmd_step(a):
+    jobs = load_jobs(a.ids)
+    for j in jobs:
+        if j["state"] == "donor_download":
+            check_download(j)
+    for j in jobs:
+        if j["state"] == "need_rus" and sum(x["state"] == "donor_download" for x in load_jobs()) < MAX_IN_FLIGHT:
+            next_donor(j)
+    return cmd_status(a)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="langrepack")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -534,6 +707,19 @@ def main():
     s.add_argument("--top", type=int, default=10, help="rows per kind (text output)")
     s.add_argument("--json", action="store_true", help="all candidates and search errors as JSON")
     s.set_defaults(fn=cmd_search)
+    e = sub.add_parser("enqueue", help="probe a library file and create its job")
+    e.add_argument("file")
+    e.add_argument("--title", help="search title (default: from the folder or file name)")
+    e.add_argument("--alt", action="append", help="another search title, e.g. Russian (repeatable)")
+    e.add_argument("--year", type=int)
+    e.set_defaults(fn=cmd_enqueue)
+    st = sub.add_parser("status", help="list jobs")
+    st.add_argument("--json", action="store_true")
+    st.set_defaults(fn=cmd_status)
+    sp = sub.add_parser("step", help="advance jobs that need no CPU: pick and fetch donors (audio files only)")
+    sp.add_argument("ids", nargs="*", help="job ids (default: all)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_step)
     a = ap.parse_args()
     sys.exit(a.fn(a) or 0)
 
