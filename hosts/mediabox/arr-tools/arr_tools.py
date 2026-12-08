@@ -11,6 +11,7 @@ fields, and every reply and log line passes through redact().
 
 import argparse
 import base64
+import datetime
 import grp
 import json
 import os
@@ -845,6 +846,51 @@ def op_sonarr_command(sonarr, args):
     return command_view(sonarr.get(f"command/{positive_int(args, 'id')}"))
 
 
+KEEP_REPLACED_DAYS = 7  # user rule: originals stay a week after a swap
+
+
+def op_library_purge_replaced(lock, args):
+    """Delete REPLACED/<YYYY-MM-DD>/ trees older than KEEP_REPLACED_DAYS (date from the folder name).
+    Regular files only; symlinks, odd names and anything resolving outside the date dir are skipped
+    and reported. Empty dirs are removed afterwards."""
+    dry = bool(args.get("dry_run"))
+    today = datetime.date.today()
+    root = os.path.realpath(REPLACED)
+    purged, nbytes, skipped = 0, 0, []
+    with lock:
+        try:
+            entries = sorted(os.listdir(root))
+        except FileNotFoundError:
+            entries = []
+        for name in entries:
+            day = os.path.join(root, name)
+            try:
+                age = (today - datetime.date.fromisoformat(name)).days if re.fullmatch(r"\d{4}-\d{2}-\d{2}", name) else None
+            except ValueError:
+                age = None
+            if age is None or os.path.islink(day) or not os.path.isdir(day):
+                skipped.append((name, "not a dated folder"))
+                continue
+            if age <= KEEP_REPLACED_DAYS:
+                continue
+            for d, dirs, files in os.walk(day, topdown=False):
+                for n in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+                    p = os.path.join(d, n)
+                    rel = os.path.relpath(p, root)
+                    st = os.lstat(p)
+                    if not stat.S_ISREG(st.st_mode) or not in_root(os.path.realpath(p), day):
+                        skipped.append((rel, "not a regular file"))
+                        continue
+                    if not dry:
+                        os.unlink(p)
+                        log(f"library.purge-replaced {rel} ({st.st_size} B, {st.st_nlink} links)")
+                    purged += 1
+                    nbytes += st.st_size
+                if not dry and not os.path.islink(d) and not os.listdir(d):
+                    os.rmdir(d)
+    return {"dryRun": dry, "purged": purged, "bytes": nbytes, "keepDays": KEEP_REPLACED_DAYS, "skipped": skipped[:20]}
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
@@ -864,6 +910,7 @@ OPS = {
     "transmission.unlimit": ("transmission", op_transmission_unlimit),
     "transmission.remove": ("transmission", op_transmission_remove),
     "library.swap": ("library", op_library_swap),
+    "library.purge-replaced": ("library", op_library_purge_replaced),
     "sonarr.series": ("sonarr", op_sonarr_series),
     "sonarr.lookup": ("sonarr", op_sonarr_lookup),
     "sonarr.add-series": ("sonarr", op_sonarr_add_series),
@@ -1009,6 +1056,8 @@ def main():
     s.add_argument("--new", required=True, help="file under /srv/media/Transmission/repack (chmod 664)")
     s.add_argument("--expect-inode", dest="expect_inode", type=int, required=True, help="old's inode at probe time")
     s.add_argument("--expect-mtime", dest="expect_mtime", type=int, required=True, help="old's mtime (s) at probe time")
+    s = sub.add_parser("library.purge-replaced", help="delete repack/.replaced/<date>/ older than 7 days")
+    s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only report")
     s = sub.add_parser("sonarr.series", help="series already in Sonarr")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--tvdb", type=int)
