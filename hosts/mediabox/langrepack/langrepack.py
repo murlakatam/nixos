@@ -859,6 +859,7 @@ def cleanup():
                 print(f"{j['id']}: donor {d['torrent']} not removed: {err}", file=sys.stderr)
             else:
                 save(j, "done", f"seeded {SEED_DAYS} days, donor torrent {d['torrent']} removed")
+    os.makedirs(JOBS, exist_ok=True)
     stamp = os.path.join(JOBS, ".purged")
     today = time.strftime("%F")
     try:

@@ -91,7 +91,8 @@ in {
     systemd.timers.langrepack = {
       wantedBy = ["timers.target"];
       timerConfig = {
-        OnBootSec = "10min";
+        # first run 5 min after the timer starts: never inside a deploy's activation (a failed tick would roll it back)
+        OnActiveSec = "5min";
         OnUnitInactiveSec = "15min";
       };
     };
