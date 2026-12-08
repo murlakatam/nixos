@@ -687,6 +687,21 @@ def find_torrent(d):
         return by_id, None
     if by_id and by_id["name"] == d["name"]:
         return by_id, None
+    if re.fullmatch(r"[0-9a-f]{40}", d["name"]):
+        # added as a magnet: Transmission names it by its hash until the metadata arrives, then by its real name.
+        # addedDate is what still identifies it (it survives restarts); our clock and Transmission's are the same box.
+        def gap(x):
+            return abs(x.get("addedDate", 0) - d.get("added", 0))
+        near = sorted((x for x in r if "repack" in (x.get("downloadDir") or "") and gap(x) <= 120), key=gap)
+        if by_id in near:
+            near = [by_id]
+        if len(near) > 1 and gap(near[0]) == gap(near[1]):
+            return None, f"torrent {d['name']}: two torrents added at the same time, can't tell which"
+        if near and not re.fullmatch(r"[0-9a-f]{40}", near[0]["name"]):
+            log(f"torrent {d['name']}: metadata arrived, now {near[0]['name']!r} (id {near[0]['id']})")
+            d["name"], d["torrent"] = near[0]["name"], near[0]["id"]
+        if near:
+            return near[0], None
     t = next((x for x in r if x["name"] == d["name"] and "repack" in (x.get("downloadDir") or "")), None)
     if t:
         log(f"torrent {d['name']!r}: id {d['torrent']} -> {t['id']}")
