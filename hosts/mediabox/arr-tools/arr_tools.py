@@ -224,20 +224,27 @@ def op_radarr_queue(radarr, args):
 def op_queue_remove(arr, args):
     """Drop stale items (e.g. importBlocked after a manual import) from Radarr's or Sonarr's queue.
     Always removeFromClient=false and blocklist=false: the torrent keeps seeding, its data stays
-    (transmission.remove decides that), and the release is not blocklisted."""
+    (transmission.remove decides that), and the release is not blocklisted.
+    Removing one item drops every item of that download (Sonarr has one per episode), so one
+    DELETE per download; "removed" lists all of that download's items, asked for or not."""
     ids = args.get("ids")
     if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0 for i in ids):
         raise OpError("ids must be a non-empty list of positive integers")
     q = arr.get("queue", pageSize=500, includeUnknownMovieItems="true", includeUnknownSeriesItems="true")
-    known = {r.get("id"): r for r in q.get("records", [])}
+    records = q.get("records", [])
+    known = {r.get("id"): r for r in records}
     missing = sorted({i for i in ids if i not in known})
     if missing:
         raise OpError(f"not in {arr.name}'s queue: {missing} (see {arr.name}.queue)")
-    removed = []
+    downloads = {}  # downloadId (or the item itself, without one) -> first asked id
     for i in sorted(set(ids)):
+        downloads.setdefault(known[i].get("downloadId") or f"item:{i}", i)
+    removed = []
+    for key, i in downloads.items():
         arr.delete(f"queue/{i}", removeFromClient="false", blocklist="false")
-        removed.append(pick(known[i], "id", "title", "downloadId", "trackedDownloadState"))
-    return {"removed": removed, "removeFromClient": False, "blocklist": False}
+        group = [r for r in records if r.get("downloadId") == key] if not key.startswith("item:") else [known[i]]
+        removed += [pick(r, "id", "title", "downloadId", "trackedDownloadState") for r in group]
+    return {"removed": removed, "downloads": len(downloads), "removeFromClient": False, "blocklist": False}
 
 
 TR_STATUS = {0: "stopped", 1: "check-wait", 2: "checking", 3: "download-wait",

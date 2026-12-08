@@ -36,7 +36,8 @@ arr-tools radarr.manual-import --movie 27 --folder <dir> --file <path from the s
 arr-tools radarr.rescan --movie 27
 arr-tools plex.scan --path "/srv/media/Media/Movies/Kids/Puss In Boots (2011)"
 arr-tools radarr.queue.remove --id 123 [--id ...]   # drop stale queue items (e.g. importBlocked after a
-                                       # manual import): torrent + data stay, no blocklist
+                                       # manual import): torrent + data stay, no blocklist. One id drops
+                                       # ALL items of that download (Sonarr: one per episode); see "removed"
 ```
 
 - Import: only from `/srv/media/Transmission/complete` or `/repack`, only files Radarr's own scan of
