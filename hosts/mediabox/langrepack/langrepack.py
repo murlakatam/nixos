@@ -1,6 +1,7 @@
 """langrepack: add audio tracks from a donor release to a base release, in sync.
 
 Slice 1 (sync proof): `probe FILE` and `merge BASE DONOR --out DIR`.
+Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates (handles, no URLs).
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
 import argparse
@@ -403,6 +404,110 @@ def merge(a, report):
     return 0 if report["verified"] else 4
 
 
+# --- search (slice 3): ranked base (baravik) and donor (RuTracker) candidates via arr-tools/Prowlarr.
+# arr-tools returns handles, never download URLs (they carry apikey=), so nothing secret is printed.
+ARR_TOOLS = os.environ.get("LANGREPACK_ARR_TOOLS", "arr-tools")
+INDEXERS = {"base": "baravik", "donor": "rutracker.org"}
+JUNK_CAT = re.compile(r"^(PC|Console|Audio/MP3|Books|XXX)")
+JUNK_TITLE = re.compile(r"\bOST\b|\bMP3\b|саундтрек", re.I)
+CUT = re.compile(r"урезанн|режиссёрск|режиссерск|extended|director'?s cut|расширенн", re.I)
+DUB = re.compile(r"\bdub\b|дубляж|дублированн", re.I)
+MVO = re.compile(r"\b[MD]VO\b|многоголос|двухголос", re.I)
+AVO = re.compile(r"\b(AVO|VO)\b|одноголос|авторск", re.I)
+EXT = re.compile(r"RUS\(ext\)|\b(AC3|MKA)\b.*\b(NTSC|PAL)\b|звуков(ая|ые) дорожк", re.I)
+
+
+def arr(op, *args, timeout=150):
+    try:
+        p = subprocess.run([ARR_TOOLS, op, *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    try:
+        r = json.loads(p.stdout)
+    except ValueError:
+        return None, f"exit {p.returncode}, no JSON"
+    return (r["result"], None) if r.get("ok") else (None, str(r.get("error"))[:200])
+
+
+def score(kind, r, year):
+    """Higher is better; None drops the result. Returns (score, flags)."""
+    t, cats = r["title"], [c for c in r.get("categories") or [] if c]
+    if any(JUNK_CAT.match(c) for c in cats) or JUNK_TITLE.search(t):
+        return None, []
+    years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", t)]
+    if year and years and all(abs(y - year) > 1 for y in years):
+        return None, []
+    s, flags = min(r.get("seeders") or 0, 50) / 5, []
+    if not r.get("seeders"):
+        s -= 50
+        flags.append("dead")
+    if year and not years:
+        flags.append("year?")
+    if CUT.search(t):
+        s -= 40
+        flags.append("cut")
+    if kind == "base":
+        # every baravik release is a Belarusian rip; the title doesn't always say so
+        s += 10 if "2160p" in t else 5 if "1080p" in t else 0
+        return s, flags
+    if DUB.search(t):
+        s += 30
+        flags.append("dub")
+    elif MVO.search(t):
+        s += 15
+        flags.append("mvo")
+    elif AVO.search(t):
+        s -= 10
+        flags.append("avo")
+    if EXT.search(t) or any(c.startswith("Audio") for c in cats):
+        s += 20
+        flags.append("ext-audio")
+    if "DTS" in t and not re.search(r"AC3|AAC", t):
+        s -= 5
+        flags.append("dts")
+    if re.search(r"\bENG\b|\beng\b", t):
+        s += 5
+        flags.append("eng")
+    return s, flags
+
+
+def cmd_search(a):
+    titles = [a.title] + (a.alt or [])
+    kinds = ["base", "donor"] if a.kind == "both" else [a.kind]
+    seen, out, errors = set(), [], []
+    for kind in kinds:
+        for t in titles:
+            q = f"{t} {a.year}" if a.year and kind == "donor" else t
+            res, err = arr("prowlarr.search", "--query", q, "--indexer", INDEXERS[kind])
+            if err:
+                errors.append({"kind": kind, "query": q, "error": err})
+                continue
+            for r in res:
+                key = (kind, r["title"], r.get("size"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                s, flags = score(kind, r, a.year)
+                if s is None:
+                    continue
+                out.append({"kind": kind, "score": round(s, 1), "flags": flags, "handle": r["handle"],
+                            "seeders": r.get("seeders"), "size_gb": round((r.get("size") or 0) / 1e9, 1),
+                            "title": r["title"]})
+    out.sort(key=lambda c: (c["kind"], -c["score"]))
+    if a.json:
+        print(json.dumps({"candidates": out, "errors": errors}, ensure_ascii=False, indent=2))
+    else:
+        shown = {}
+        for c in out:
+            shown[c["kind"]] = shown.get(c["kind"], 0) + 1
+            if shown[c["kind"]] <= a.top:
+                print(f"{c['kind']:5} {c['score']:6.1f} {c['seeders'] or 0:4}s {c['size_gb']:6.1f}G "
+                      f"{','.join(c['flags']):24} {c['handle']}  {c['title'][:160]}")
+        for e in errors:
+            print(f"search failed: {e['kind']} {e['query']!r}: {e['error']}", file=sys.stderr)
+    return 0 if out else 1
+
+
 def main():
     ap = argparse.ArgumentParser(prog="langrepack")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -421,6 +526,14 @@ def main():
     m.add_argument("--window", type=float, default=60, help="probe window seconds (60 films, 30 episodes)")
     m.add_argument("--dry-run", action="store_true", help="measure only, no mux")
     m.set_defaults(fn=cmd_merge)
+    s = sub.add_parser("search", help="ranked baravik base / RuTracker donor candidates (a human picks)")
+    s.add_argument("title", help="original or English title")
+    s.add_argument("--alt", action="append", help="another title to search, e.g. the Russian or Belarusian one (repeatable)")
+    s.add_argument("--year", type=int, help="release year; results whose title years are all off by more than 1 are dropped")
+    s.add_argument("--kind", choices=["base", "donor", "both"], default="both")
+    s.add_argument("--top", type=int, default=10, help="rows per kind (text output)")
+    s.add_argument("--json", action="store_true", help="all candidates and search errors as JSON")
+    s.set_defaults(fn=cmd_search)
     a = ap.parse_args()
     sys.exit(a.fn(a) or 0)
 
