@@ -3,6 +3,7 @@
 Slice 1 (sync proof): `probe FILE` and `merge BASE DONOR --out DIR`.
 Slice 4a: `enqueue FILE`, `status`, `step` (job files; donor search, add, audio-only fetch).
 Slice 4b: `work` (merge/retag, track order bel>rus>eng, library.swap, Plex scan), `choose JOB FILE`.
+Slice 4c: `tick --window daytime|always` (systemd timer as user langrepack; donors removed after 30 days).
 Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates (handles, no URLs).
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
@@ -699,14 +700,18 @@ def check_download(j):
     save(j, None, f"downloading {d['progress']}")
 
 
-def cmd_step(a):
-    jobs = load_jobs(a.ids)
+def step_jobs(ids):
+    jobs = load_jobs(ids)
     for j in jobs:
         if j["state"] == "donor_download":
             check_download(j)
     for j in jobs:
         if j["state"] == "need_rus" and sum(x["state"] == "donor_download" for x in load_jobs()) < MAX_IN_FLIGHT:
             next_donor(j)
+
+
+def cmd_step(a):
+    step_jobs(a.ids)
     return cmd_status(a)
 
 
@@ -833,6 +838,57 @@ def cmd_choose(a):
     return 0
 
 
+# --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
+SEED_DAYS = 30  # user rule (2026-12-08): donors seed a month after the repack, then go
+
+
+def in_window(window):
+    return window == "always" or 9 <= time.localtime().tm_hour < 20
+
+
+def cleanup():
+    for j in load_jobs():
+        if j["state"] != "swapped":
+            continue
+        d = j.get("donor")
+        if not d:
+            save(j, "done", "retag in library, nothing to clean")
+        elif time.time() - j["swapped"] > SEED_DAYS * 86400:
+            _, err = arr("transmission.remove", "--id", str(d["torrent"]))
+            if err:
+                print(f"{j['id']}: donor {d['torrent']} not removed: {err}", file=sys.stderr)
+            else:
+                save(j, "done", f"seeded {SEED_DAYS} days, donor torrent {d['torrent']} removed")
+    stamp = os.path.join(JOBS, ".purged")
+    today = time.strftime("%F")
+    try:
+        with open(stamp) as f:
+            if f.read().strip() == today:
+                return
+    except OSError:
+        pass
+    r, err = arr("library.purge-replaced", timeout=600)
+    print(f"purge-replaced: {err or r}")
+    if not err:
+        with open(stamp, "w") as f:
+            f.write(today)
+
+
+def cmd_tick(a):
+    step_jobs(None)
+    cleanup()
+    if in_window(a.window):
+        for j in load_jobs():
+            if j["state"] in ("ready", "retag"):
+                try:
+                    work_one(j)
+                except Exception as e:
+                    save(j, "review", f"crash in work: {type(e).__name__}: {e}"[:300])
+                    traceback.print_exc()
+                break  # one CPU job per tick; the next tick takes the next one
+    return cmd_status(argparse.Namespace(json=False))
+
+
 def main():
     ap = argparse.ArgumentParser(prog="langrepack")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -880,6 +936,9 @@ def main():
     c.add_argument("id")
     c.add_argument("file")
     c.set_defaults(fn=cmd_choose)
+    tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
+    tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
+    tk.set_defaults(fn=cmd_tick)
     a = ap.parse_args()
     sys.exit(a.fn(a) or 0)
 

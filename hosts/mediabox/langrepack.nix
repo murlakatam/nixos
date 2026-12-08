@@ -1,7 +1,14 @@
 # langrepack: add Russian/English audio from a donor release to a Belarusian (baravik) base, in sync.
-# Slice 1 (sync proof): CLI only, `langrepack probe` / `langrepack merge`; no service, no swap.
+# CLI: probe, merge, search, enqueue, status, step, work, choose, tick. Slice 4c: a timer runs `tick`
+# as its own static user (it parses untrusted torrent media unattended, so no access to eugene's home).
 # Design: ~/migration/docs/lang-repack-design.md. Tracker: ~/migration/docs/langrepack-TODO.md.
-{pkgs, ...}: let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.services.langrepack;
   ffmpeg = pkgs.ffmpeg-headless;
   src =
     builtins.replaceStrings
@@ -18,6 +25,75 @@
       flakeIgnore = ["E501"];
     }
     src;
+  repack = "/srv/media/Transmission/repack";
 in {
-  environment.systemPackages = [langrepack];
+  options.services.langrepack.window = lib.mkOption {
+    type = lib.types.enum ["daytime" "always"];
+    default = "daytime";
+    description = "When the worker may run CPU work (merge, retag): daytime = 09:00-20:00 local (bedroom rule), or always.";
+  };
+
+  config = {
+    environment.systemPackages = [langrepack];
+
+    users.users.langrepack = {
+      isSystemUser = true;
+      group = "media";
+      description = "langrepack worker";
+    };
+
+    # Job files, logs and outputs: the worker writes them via group media, eugene (owner) can inspect and `choose`.
+    systemd.tmpfiles.rules = map (d: "d ${repack}/${d} 2775 eugene media -") ["jobs" "logs" "out"];
+
+    systemd.services.langrepack = {
+      description = "langrepack tick: fetch donor audio, merge in the window, swap via arr-tools";
+      after = ["arr-tools.service"];
+      environment.LANGREPACK_ARR_TOOLS = "/run/current-system/sw/bin/arr-tools";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${langrepack}/bin/langrepack tick --window ${cfg.window}";
+        User = "langrepack";
+        Group = "media";
+        UMask = "0002";
+        # Library writes go through arr-tools (library.swap); this unit only writes repack/.
+        ProtectSystem = "strict";
+        ReadWritePaths = [repack];
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        # No network: the only peer is arr-tools over its unix socket (a filesystem path, so it still works).
+        PrivateNetwork = true;
+        RestrictAddressFamilies = ["AF_UNIX"];
+        IPAddressDeny = "any";
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectProc = "invisible";
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = ["@system-service" "~@privileged"];
+        # Quiet neighbour: at most 4 of 12 cores, idle IO.
+        CPUQuota = "400%";
+        Nice = 10;
+        IOSchedulingClass = "idle";
+        TimeoutStartSec = "6h";
+      };
+    };
+
+    systemd.timers.langrepack = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "10min";
+        OnUnitInactiveSec = "15min";
+      };
+    };
+  };
 }

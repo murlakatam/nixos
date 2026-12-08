@@ -32,7 +32,7 @@ in {
     wantedBy = ["multi-user.target"];
     after = ["radarr.service" "sonarr.service" "transmission.service" "plex.service" "prowlarr.service"];
     environment = {
-      ARR_TOOLS_USERS = "eugene";
+      ARR_TOOLS_USERS = "eugene langrepack"; # langrepack: the repack worker (langrepack.nix)
       RADARR_URL = "http://127.0.0.1:${toString config.services.radarr.settings.server.port}";
       SONARR_URL = "http://127.0.0.1:${toString config.services.sonarr.settings.server.port}";
       TRANSMISSION_URL = "http://127.0.0.1:${toString config.services.transmission.settings.rpc-port}/transmission/rpc";
