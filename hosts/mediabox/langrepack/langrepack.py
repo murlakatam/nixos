@@ -305,6 +305,15 @@ def order_args(tracks):
     return aud, [f"{fno}:{st['index']}" for fno, st, _ in aud]
 
 
+def apply_lang(p, lang):
+    """Untagged (und/none) audio tracks get `lang` (user-confirmed, e.g. from a Belarusian file name); mux writes it."""
+    if lang:
+        for st in audio(p):
+            if st["language"] in (None, "und"):
+                st["language"], st["lang_set"] = lang, True
+    return p
+
+
 def flag_args(p, first_audio):
     """Per-file mkvmerge flags for p's tracks: default only on first_audio, no forced anywhere."""
     out = []
@@ -313,6 +322,8 @@ def flag_args(p, first_audio):
             continue
         dflt = "yes" if st is first_audio else "no"
         out += ["--default-track-flag", f"{st['index']}:{dflt}", "--forced-display-flag", f"{st['index']}:no"]
+        if st.get("lang_set"):
+            out += ["--language", f"{st['index']}:{st['language']}"]
     return out
 
 
@@ -385,7 +396,7 @@ def cmd_merge(a):
 
 
 def merge(a, report):
-    bp, dp = probe(a.base), probe(a.donor)
+    bp, dp = apply_lang(probe(a.base), getattr(a, "base_lang", None)), probe(a.donor)
     report["probe"] = {"base": bp, "donor": dp}
     for name, p in (("base", bp), ("donor", dp)):
         log(f"{name}: {p['duration']:.1f}s, audio " + ", ".join(
@@ -604,9 +615,9 @@ def cmd_enqueue(a):
     if os.path.exists(job_path(jid)):
         print(f"job exists: {jid}", file=sys.stderr)
         return 2
-    p = probe(path)
+    p = apply_lang(probe(path), a.lang)
     j = {"id": jid, "path": path, "title": title, "alt": a.alt or [], "year": year, "created": int(time.time()),
-         "audio": [s["language"] for s in audio(p)], "tried": [], "donor": None}
+         "audio": [s["language"] for s in audio(p)], "tried": [], "donor": None, "lang": a.lang}
     save(j, classify(p), "enqueued")
     print(f"{jid}: {j['state']} (audio {','.join(j['audio'])}; {title} {year})")
     return 0
@@ -778,8 +789,8 @@ def work_one(j):
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(j["path"]))[0] + ".mkv")
     if j["state"] == "retag":
-        p = probe(j["path"])
-        if not needs_retag(p):
+        p = apply_lang(probe(j["path"]), j.get("lang"))
+        if not needs_retag(p) and not any(s.get("lang_set") for s in audio(p)):
             return save(j, "done", "order and flags already right")
         retag(p, out)
         return swap(j, out, st)
@@ -791,7 +802,7 @@ def work_one(j):
             return save(j, "review", why)
     a = argparse.Namespace(base=j["path"], donor=pick[0], out=out_dir, name=os.path.basename(out), base_ref=None,
                            donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
-                           window=60, dry_run=False)
+                           window=60, dry_run=False, base_lang=j.get("lang"))
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
     j["merges"] = j.get("merges", []) + [{"donor": pick[0], "exit": rc, "t": int(time.time())}]
@@ -907,6 +918,7 @@ def main():
     m.add_argument("--donor-langs", help="languages for those tracks, e.g. rus,eng")
     m.add_argument("--window", type=float, default=60, help="probe window seconds (60 films, 30 episodes)")
     m.add_argument("--dry-run", action="store_true", help="measure only, no mux")
+    m.add_argument("--base-lang", help="language for the base's untagged audio tracks, e.g. bel")
     m.set_defaults(fn=cmd_merge)
     s = sub.add_parser("search", help="ranked baravik base / RuTracker donor candidates (a human picks)")
     s.add_argument("title", help="original or English title")
@@ -921,6 +933,7 @@ def main():
     e.add_argument("--title", help="search title (default: from the folder or file name)")
     e.add_argument("--alt", action="append", help="another search title, e.g. Russian (repeatable)")
     e.add_argument("--year", type=int)
+    e.add_argument("--lang", help="language of untagged (und) audio, user-confirmed, e.g. bel (written on merge/retag)")
     e.set_defaults(fn=cmd_enqueue)
     st = sub.add_parser("status", help="list jobs")
     st.add_argument("--json", action="store_true")
