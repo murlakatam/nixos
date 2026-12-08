@@ -879,7 +879,7 @@ def cmd_choose(a):
 
 
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
-SEED_DAYS = 30  # user rule (2026-12-08): donors seed a month after the repack, then go
+# User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
 
 
 def in_window(window):
@@ -890,19 +890,20 @@ def cleanup():
     for j in load_jobs():
         if j["state"] != "swapped":
             continue
-        d = j.get("donor")
-        if not d:
-            save(j, "done", "retag in library, nothing to clean")
-        elif time.time() - j["swapped"] > SEED_DAYS * 86400:
+        donors = [d for d in (j.get("donor"), j.get("fallback_donor")) if d]
+        removed, errs = [], []
+        for d in donors:
             t, err = find_torrent(d)
             if t:
                 _, err = arr("transmission.remove", "--id", str(t["id"]))
-            elif not err:
-                err = "torrent not found"
             if err:
-                print(f"{j['id']}: donor {d['torrent']} not removed: {err}", file=sys.stderr)
+                errs.append(f"{d.get('name') or d['torrent']}: {err}")
             else:
-                save(j, "done", f"seeded {SEED_DAYS} days, donor torrent {d['torrent']} removed")
+                removed.append(str(t["id"]) if t else f"{d.get('name') or d['torrent']} (already gone)")
+        if errs:
+            print(f"{j['id']}: donors not removed, retry next tick: {'; '.join(errs)}", file=sys.stderr)
+        else:
+            save(j, "done", f"repacked; donor torrents removed: {', '.join(removed)}" if removed else "retag in library, nothing to clean")
     os.makedirs(JOBS, exist_ok=True)
     stamp = os.path.join(JOBS, ".purged")
     today = time.strftime("%F")
@@ -1000,6 +1001,16 @@ def main():
     tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
     tk.set_defaults(fn=cmd_tick)
     a = ap.parse_args()
+    if a.cmd in ("enqueue", "step", "work", "choose", "tick"):
+        # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
+        import fcntl
+        os.makedirs(JOBS, exist_ok=True)
+        lock = os.open(os.path.join(JOBS, ".lock"), os.O_RDONLY | os.O_CREAT, 0o664)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another langrepack run holds the queue (timer or manual); try again later", file=sys.stderr)
+            sys.exit(0 if a.cmd == "tick" else 75)
     sys.exit(a.fn(a) or 0)
 
 
