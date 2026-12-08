@@ -796,6 +796,18 @@ def op_sonarr_rescan(sonarr, args):
     return command_view(sonarr.post("command", {"name": "RescanSeries", "seriesId": positive_int(args, "series")}))
 
 
+def op_sonarr_rename(sonarr, args):
+    """Rename a series' files to Sonarr's naming format (Sonarr's own preview, then RenameFiles).
+    dry_run returns the preview only. Needs renameEpisodes on (declarr.nix), else nothing to do."""
+    sid = positive_int(args, "series")
+    preview = [{**pick(p, "seasonNumber", "episodeNumbers", "existingPath", "newPath"), "episodeFileId": p.get("episodeFileId")}
+               for p in sonarr.get("rename", seriesId=sid)]
+    if args.get("dry_run") or not preview:
+        return {"series": sid, "files": preview, "command": None}
+    cmd = sonarr.post("command", {"name": "RenameFiles", "seriesId": sid, "files": [p["episodeFileId"] for p in preview]})
+    return {"series": sid, "files": preview, "command": command_view(cmd)}
+
+
 def op_sonarr_command(sonarr, args):
     return command_view(sonarr.get(f"command/{positive_int(args, 'id')}"))
 
@@ -825,6 +837,7 @@ OPS = {
     "sonarr.manual-import.scan": ("sonarr", op_sonarr_manual_import_scan),
     "sonarr.manual-import": ("sonarr", op_sonarr_manual_import),
     "sonarr.rescan": ("sonarr", op_sonarr_rescan),
+    "sonarr.rename": ("sonarr", op_sonarr_rename),
     "sonarr.command": ("sonarr", op_sonarr_command),
 }
 
@@ -978,7 +991,10 @@ def main():
                    help="PATH (Sonarr's own match) or PATH=S01E02[E03] (repeatable)")
     s = sub.add_parser("sonarr.rescan", help="rescan one series' folder")
     s.add_argument("--series", type=int, required=True)
-    s = sub.add_parser("sonarr.command", help="status of a Sonarr command (from import/rescan)")
+    s = sub.add_parser("sonarr.rename", help="rename one series' files to Sonarr's naming format")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only show old -> new paths")
+    s = sub.add_parser("sonarr.command", help="status of a Sonarr command (from import/rescan/rename)")
     s.add_argument("--id", type=int, required=True)
     a = p.parse_args()
     if a.cmd == "serve":

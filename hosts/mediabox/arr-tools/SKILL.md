@@ -1,6 +1,6 @@
 ---
 name: arr-tools
-description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, manual import with episode mapping, rescan; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
+description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB id, queue, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
 ---
 
 # arr-tools (mediabox)
@@ -85,6 +85,7 @@ arr-tools sonarr.manual-import.scan --folder "/srv/media/Transmission/complete/t
                                        # path, seriesId/seriesTitle, episodes ["S01E02"], quality, languages, rejections
 arr-tools sonarr.manual-import --series 12 --folder <dir> --file "<path>=S01E01" --file "<path>=S01E02E03"
 arr-tools sonarr.rescan --series 12
+arr-tools sonarr.rename --series 12 [--dry-run]  # old -> new paths (Sonarr's preview); without --dry-run also renames
 arr-tools sonarr.command --id 1234
 ```
 
@@ -93,6 +94,8 @@ arr-tools sonarr.command --id 1234
 - Same rules as Radarr: only from `complete/` or `repack/`, only files in Sonarr's scan, hardlink,
   poll `sonarr.command`, then `plex.scan` the series folder if Plex did not pick it up.
 - Kids or Regular root: ask the user if unsure.
+- Renaming on import is on (declarr.nix `config.naming.renameEpisodes`); `sonarr.rename` fixes files
+  imported before that. Sonarr tells Plex (onRename); the torrent keeps its own names (hardlinks).
 
 Output is JSON: `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
 Exit code 0 ok, 1 op error, 2 daemon unreachable.

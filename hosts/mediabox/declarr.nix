@@ -387,6 +387,9 @@
         url = "http://127.0.0.1:8989";
       };
       config.host.apiKey = sec "arr-sonarr-apikey";
+      # Rename on import (Sonarr's own episode/folder formats, merged into the live config): Plex
+      # needs S01E01 in the name, and a download named "Show 1.avi" otherwise keeps that name.
+      config.naming.renameEpisodes = true;
       qualityDefinition = sonarrSizes;
       customFormatSet = hevcFormat // baravikFormat;
       qualityProfilePatch = sonarrProfiles;
