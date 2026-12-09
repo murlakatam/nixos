@@ -611,7 +611,10 @@ def classify(p):
     langs = {s["language"] for s in audio(p)}
     if "bel" in langs:
         return "retag" if "rus" in langs else "need_rus"
-    return "rus_only" if "rus" in langs else "confirm_lang"
+    if "rus" in langs:
+        return "rus_only"
+    # known languages but neither bel nor rus (After the Party: English): Russian donor now, bel by the weekly re-check
+    return "confirm_lang" if langs & {None, "und"} else "need_rus"
 
 
 def cmd_enqueue(a):
@@ -883,8 +886,17 @@ def step_jobs(ids):
     have = {sd["id"].split("/", 1)[1]: sd for sd in load_season_donors()}
     for key, eps in waiting.items():
         sd = have.get(key)
-        if sd and sd["state"] != "need_rus":
-            continue  # downloading, ready (episodes left over wait for review), or review: no donor left
+        if sd and sd["state"] == "ready":
+            # the pack is here but has no file for these (enqueued after it was mapped): say so instead of waiting silently
+            for j in eps:
+                note = f"waiting: season pack {sd['donor']['torrent']} has no file for this episode (season donor busy)"
+                if j["history"][-1]["note"] != note:
+                    save(j, None, note)
+            continue
+        if sd and sd["state"] == "done":
+            sd["tried"] = []  # season finished and its pack removed: search again for the late episodes, old packs included
+        elif sd and sd["state"] != "need_rus":
+            continue  # downloading, or review: no donor left
         if in_flight() >= MAX_IN_FLIGHT:
             break
         e0 = eps[0]

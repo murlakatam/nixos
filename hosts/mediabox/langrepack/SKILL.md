@@ -47,7 +47,7 @@ merge takes. A prefix sets every job whose id starts with it (later: a whole ser
 
 | state | meaning | who moves it |
 |---|---|---|
-| `need_rus` | Belarusian audio only: needs a donor | timer searches and adds the best untried donor (max 3 downloading) |
+| `need_rus` | Belarusian audio only, or neither bel nor rus (e.g. English): needs a Russian donor (episodes: one season pack, `donors/<Series.S01>` in status) | timer searches and adds the best untried donor (max 3 downloading) |
 | `donor_download` | donor torrent fetching its audio files | timer; stuck 2 h -> nudged; no files after 1 day or not done after 7 -> next donor |
 | `ready` | donor audio here, waiting for a merge | timer, in the window (or `override`) |
 | `retag` | has bel + rus already, only track order/flags to fix | timer, in the window |
@@ -55,8 +55,8 @@ merge takes. A prefix sets every job whose id starts with it (later: a whole ser
 | `verified` | merged output checked, waiting for the library swap | timer |
 | `swapped` | new file is in the library; donors to remove | timer cleanup -> `done` |
 | `done` | finished | - |
-| `review` | no donor worked, or the merge failed sync/verify: needs a human (see the last note, repack/logs) | you/user: `choose`, `exempt`, or ask the user |
+| `review` | no donor worked, or the merge failed sync/verify: needs a human (see the last note, repack/logs). An episode in review keeps its season pack seeding until it is resolved | you/user: `choose`, `exempt`, or ask the user |
 | `exempt` | on the exceptions list, never touched | `exempt` (by the user's decision) |
-| `rus_only` / `confirm_lang` | no Belarusian audio / languages untagged: not langrepack's job as is | ask the user (an untagged track that is Belarusian needs `enqueue --lang bel`; an existing job id is refused) |
+| `rus_only` / `confirm_lang` | Russian, no Belarusian (waits for a baravik release) / languages untagged: not langrepack's job as is | ask the user (an untagged track that is Belarusian needs `enqueue --lang bel`; an existing job id is refused) |
 
 Ask the user before exempting a job or choosing a donor file: those are their calls.
