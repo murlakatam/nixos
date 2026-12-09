@@ -25,7 +25,7 @@ langrepack status --json          # everything (history, donor, priority, ...); 
 langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y --alt 'Русское'] [--lang bel]
 langrepack enqueue-series "/srv/media/Media/TV Shows/Kids/X (2012)" [--lang bel [--force-lang]]   # one job per episode; episodes wait in need_rus for season donors (slice 5c)
 langrepack map "X" 1 --torrent N | --files list.txt   # dry run: which season-pack file serves which episode
-langrepack recheck-bel            # search baravik now for every rus_only film (the timer does it weekly; hits -> bel_found)
+langrepack recheck-bel            # search baravik now for every rus_only film and season (langrepack-recheck.timer: Sundays 10:00; hits -> bel_found)
 langrepack alt <id> "English Title"   # extra search title (baravik lists English titles; Russian-named jobs need one)
 langrepack priority <id|prefix>   # put it next: above every other job
 langrepack priority <id|prefix> N # explicit priority (higher first); 0 clears it

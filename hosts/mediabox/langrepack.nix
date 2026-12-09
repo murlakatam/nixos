@@ -26,6 +26,42 @@
     }
     src;
   repack = "/srv/media/Transmission/repack";
+  # the tick and the weekly re-check share one sandbox: they parse untrusted media / talk to arr-tools only
+  hardened = {
+    Type = "oneshot";
+    User = "langrepack";
+    Group = "media";
+    UMask = "0002";
+    # Library writes go through arr-tools (library.swap); these units only write repack/.
+    ProtectSystem = "strict";
+    ReadWritePaths = [repack];
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    # No network: the only peer is arr-tools over its unix socket (a filesystem path, so it still works).
+    PrivateNetwork = true;
+    RestrictAddressFamilies = ["AF_UNIX"];
+    IPAddressDeny = "any";
+    NoNewPrivileges = true;
+    CapabilityBoundingSet = "";
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectKernelLogs = true;
+    ProtectControlGroups = true;
+    ProtectClock = true;
+    ProtectHostname = true;
+    ProtectProc = "invisible";
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    LockPersonality = true;
+    SystemCallArchitectures = "native";
+    SystemCallFilter = ["@system-service" "~@privileged"];
+    # Quiet neighbour: at most 4 of 12 cores, idle IO.
+    CPUQuota = "400%";
+    Nice = 10;
+    IOSchedulingClass = "idle";
+  };
 in {
   options.services.langrepack.window = lib.mkOption {
     type = lib.types.enum ["daytime" "always"];
@@ -50,43 +86,29 @@ in {
       description = "langrepack tick: fetch donor audio, merge in the window, swap via arr-tools";
       after = ["arr-tools.service"];
       environment.LANGREPACK_ARR_TOOLS = "/run/current-system/sw/bin/arr-tools";
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${langrepack}/bin/langrepack tick --window ${cfg.window}";
-        User = "langrepack";
-        Group = "media";
-        UMask = "0002";
-        # Library writes go through arr-tools (library.swap); this unit only writes repack/.
-        ProtectSystem = "strict";
-        ReadWritePaths = [repack];
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        # No network: the only peer is arr-tools over its unix socket (a filesystem path, so it still works).
-        PrivateNetwork = true;
-        RestrictAddressFamilies = ["AF_UNIX"];
-        IPAddressDeny = "any";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectKernelLogs = true;
-        ProtectControlGroups = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectProc = "invisible";
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        SystemCallFilter = ["@system-service" "~@privileged"];
-        # Quiet neighbour: at most 4 of 12 cores, idle IO.
-        CPUQuota = "400%";
-        Nice = 10;
-        IOSchedulingClass = "idle";
-        TimeoutStartSec = "6h";
-      };
+      # a deploy must not restart a running tick and then wait for it (a 20-min tick held 3ded159's activation);
+      # the timer starts the next tick with the new unit anyway
+      restartIfChanged = false;
+      serviceConfig =
+        hardened
+        // {
+          ExecStart = "${langrepack}/bin/langrepack tick --window ${cfg.window}";
+          TimeoutStartSec = "6h";
+        };
+    };
+
+    # weekly baravik search for rus_only titles (slice 5d): ~40 slow searches, network only, any hour
+    systemd.services.langrepack-recheck = {
+      description = "langrepack recheck-bel: weekly baravik search for rus_only films and seasons";
+      after = ["arr-tools.service"];
+      environment.LANGREPACK_ARR_TOOLS = "/run/current-system/sw/bin/arr-tools";
+      restartIfChanged = false;
+      serviceConfig =
+        hardened
+        // {
+          ExecStart = "${langrepack}/bin/langrepack recheck-bel";
+          TimeoutStartSec = "3h";
+        };
     };
 
     systemd.timers.langrepack = {
@@ -95,6 +117,14 @@ in {
         # first run 5 min after the timer starts: never inside a deploy's activation (a failed tick would roll it back)
         OnActiveSec = "5min";
         OnUnitInactiveSec = "15min";
+      };
+    };
+
+    systemd.timers.langrepack-recheck = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnCalendar = "Sun 10:00";
+        Persistent = true;
       };
     };
   };

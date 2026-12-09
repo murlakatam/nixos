@@ -1330,7 +1330,6 @@ def cmd_map(a):
 # --- belarusian later (slice 5d): rus_only titles are searched on baravik weekly; a hit becomes the new base and the
 # library file is the Russian donor (design 3.9). Films here; seasons in the next commit.
 
-RECHECK_DAYS = 7
 BASE_SEED_DAYS = 30  # user rule: baravik torrents seed a month
 
 
@@ -1355,15 +1354,8 @@ def bel_hits(j, season=None):
     return sorted(res, key=lambda x: -x["score"]), errs
 
 
-def recheck_bel(force=False):
-    """Weekly: every rus_only film gets a baravik search; hits move it to bel_found (network only, any hour)."""
-    stamp = os.path.join(JOBS, ".rechecked")
-    try:
-        with open(stamp) as f:
-            if not force and time.time() - float(f.read().strip()) < RECHECK_DAYS * 86400:
-                return
-    except (OSError, ValueError):
-        pass
+def recheck_bel():
+    """Weekly (langrepack-recheck.timer): every rus_only film and season gets a baravik search; hits -> bel_found."""
     found, failed = 0, 0
     for j in ordered(load_jobs()):
         if j["state"] != "rus_only" or j.get("episode") is not None:
@@ -1399,9 +1391,7 @@ def recheck_bel(force=False):
             save(sd, "bel_found", f"baravik has season {sd['season']}: {hits[0]['title'][:80]}")
             found += 1
     print(f"recheck-bel: {found} found, {failed} searches failed")
-    if not failed:
-        with open(stamp, "w") as f:
-            f.write(str(int(time.time())))
+    return 1 if failed else 0
 
 
 def base_season_ready(sd):
@@ -1461,8 +1451,7 @@ def cmd_alt(a):
 
 
 def cmd_recheck_bel(a):
-    recheck_bel(force=True)
-    return 0
+    return recheck_bel()
 
 
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
@@ -1593,7 +1582,6 @@ TICK_BUDGET = 10 * 60  # seconds of CPU work a tick may start new units in
 
 def cmd_tick(a):
     resume_orphans()
-    recheck_bel()
     step_jobs(None)
     cleanup()
     # work through ready units until the budget is spent (a 26-episode season would take 6.5 h at one per tick);
@@ -1726,7 +1714,8 @@ def main():
         os.makedirs(JOBS, exist_ok=True)
         lock = os.open(os.path.join(JOBS, ".lock"), os.O_RDONLY | os.O_CREAT, 0o664)
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # the weekly re-check waits for a running tick; everything else gives way at once
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if a.cmd == "recheck-bel" else fcntl.LOCK_NB))
         except BlockingIOError:
             print("another langrepack run holds the queue (timer or manual); try again later", file=sys.stderr)
             sys.exit(0 if a.cmd == "tick" else 75)
