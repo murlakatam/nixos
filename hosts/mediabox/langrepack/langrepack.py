@@ -422,8 +422,9 @@ def merge(a, report):
     dlangs = a.donor_langs.split(",") if a.donor_langs else [audio(dp)[i]["language"] for i in dtracks]
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, a.name or os.path.splitext(os.path.basename(a.base))[0] + ".langrepack.mkv")
-    if dref not in dtracks:
-        dtracks.append(dref)  # the verify needs it; dropped again below would complicate, so keep it
+    ref_only = dref not in dtracks  # e.g. anibel's eng next to its bel dub: the verify needs it, the output doesn't
+    if ref_only:
+        dtracks.append(dref)
         dlangs.append(audio(dp)[dref]["language"])
     offset = v["offset"]
     with tempfile.TemporaryDirectory(dir=a.out) as tmp:
@@ -449,6 +450,14 @@ def merge(a, report):
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
     report["verified"] = (len(good) >= len(chk) / 2 and abs(resid) <= 0.005 and mad <= 0.020)
+    if ref_only and report["verified"]:
+        drop = audio(probe(out))[od]["index"]
+        keep = [str(st["index"]) for st in audio(probe(out)) if st["index"] != drop]
+        tmp_out = out + ".tmp.mkv"
+        run([MKVMERGE, "-q", "-o", tmp_out, "-a", ",".join(keep), out], logged=True)
+        os.replace(tmp_out, out)
+        os.chmod(out, 0o664)
+        log(f"dropped the donor's reference track (output track {drop}); it was only for the sync check")
     log(f"output {out} ({os.path.getsize(out)} bytes), verified {report['verified']}")
     return 0 if report["verified"] else 4
 
@@ -1019,6 +1028,12 @@ def work_one(j):
             return save(j, "review", why)
     elif j.get("choice"):
         pick = (j["choice"], [0], ["rus"])
+    elif (j.get("donor") or {}).get("anibel"):
+        da = audio(probe(j["donor"]["files"][0]))
+        bel = [i for i, s in enumerate(da) if s["language"] == "bel"]
+        if len(bel) != 1:
+            return save(j, "review", f"anibel donor has {len(bel)} bel tracks, want 1")
+        pick = (j["donor"]["files"][0], bel, ["bel"])
     else:
         pick, why = pick_donor(j)
         if not pick:
@@ -1050,6 +1065,8 @@ def work_one(j):
         return swap(j, out, st)
     if rc == 3 and bel:
         return save(j, "review", "baravik base and library file don't sync (different cut?); base kept seeding")
+    if rc == 3 and j["donor"].get("anibel"):
+        return save(j, "review", "anibel dub doesn't sync with the library file (different cut?)")
     if rc == 3:
         return drop_donor(j, "no confident sync with this donor")
     if rc == 5 and sum(m["exit"] == 5 for m in j["merges"]) < MAX_CRASHES:
@@ -1087,6 +1104,28 @@ def cmd_choose(a):
         return 2
     j["choice"] = a.file
     save(j, "ready", f"chosen by hand: {os.path.basename(a.file)}")
+    return 0
+
+
+ANIBEL_STAGING = os.environ.get("LANGREPACK_ANIBEL", "/srv/media/Transmission/repack/anibel")
+
+
+def cmd_bel_donor(a):
+    """One-off: a Belarusian dub fetched by `anibel fetch` (bel + the original audio, which the sync check uses) as donor."""
+    (j,) = load_jobs([a.id]) or [None]
+    f = os.path.realpath(a.file)
+    if not j or "bel" in (j.get("audio") or []) or j["state"] not in ("rus_only", "need_rus", "review"):
+        print("no such job without bel audio (rus_only, need_rus or review)", file=sys.stderr)
+        return 2
+    if os.path.commonpath([f, os.path.realpath(ANIBEL_STAGING)]) != os.path.realpath(ANIBEL_STAGING) or not os.path.isfile(f):
+        print(f"file must be an `anibel fetch` output under {ANIBEL_STAGING}", file=sys.stderr)
+        return 2
+    if (j.get("donor") or {}).get("torrent"):
+        print("job has a donor torrent: requeue or drop it first", file=sys.stderr)
+        return 2
+    j.pop("choice", None)
+    j["donor"], j["merges"] = {"anibel": True, "name": os.path.basename(f), "files": [f]}, []
+    save(j, "ready", f"anibel bel dub as donor: {os.path.basename(f)}")
     return 0
 
 
@@ -1566,6 +1605,9 @@ def cleanup():
     for j in load_jobs():
         if j["state"] != "swapped":
             continue
+        if (j.get("donor") or {}).get("anibel"):
+            save(j, "done", f"repacked; anibel staging copy kept (anibel rm {os.path.basename(os.path.dirname(j['donor']['files'][0]))})")
+            continue
         donors = [d for d in (j.get("donor"), j.get("fallback_donor")) if d]
         removed, errs = [], []
         for d in donors:
@@ -1682,6 +1724,10 @@ def main():
     c.add_argument("id")
     c.add_argument("file")
     c.set_defaults(fn=cmd_choose)
+    bd = sub.add_parser("bel-donor", help="use an `anibel fetch` file (bel dub + original audio) as a job's donor")
+    bd.add_argument("id")
+    bd.add_argument("file")
+    bd.set_defaults(fn=cmd_bel_donor)
     x = sub.add_parser("exempt", help="put a job on the exceptions list: never searched or merged (state exempt)")
     x.add_argument("id")
     x.add_argument("why", help="reason, e.g. 'Belarusian film, no Russian dub exists (user)'")
@@ -1746,7 +1792,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "priority", "recheck-bel", "alt", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "priority", "recheck-bel", "alt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)
