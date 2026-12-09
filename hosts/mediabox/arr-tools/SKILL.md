@@ -59,11 +59,21 @@ arr-tools transmission.select --id N --wanted 2,3 --unwanted 0,1
 arr-tools transmission.unlimit --id N           # now download the wanted files at full speed
 arr-tools transmission.nudge --id N             # stuck (e.g. 99% for hours): stop, start, reannounce
 arr-tools transmission.remove --id N            # when done and seeded: torrent AND its data
+arr-tools transmission.retire --id N [--dry-run] # baravik grab in complete/, finished 30+ days ago
 ```
 
+Seeding rule (user, 2026-12-09): baravik grabs seed 30 days after finishing; every other torrent goes
+once its film is repacked.
+
+- `retire` checks Radarr/Sonarr history (by torrent hash) for a baravik grab, and that every video file is
+  the very file Radarr/Sonarr list as the library copy. The library keeps it; the torrent and its other
+  files (.nfo, samples) go. A repacked film's original isn't the library copy: use `remove` for it after
+  its 30 days.
+- `remove` on a torrent outside repack/ also checks history: a baravik grab under 30 days is refused, and
+  so is any torrent whose history can't be read.
 - `remove` works on any torrent under `/srv/media/Transmission` (donors in repack/, originals in
   complete/), but refuses if any of its files has more than 1 link (still in the library) or can't be
-  checked. It deletes the data. User rule: originals and donors seed for 1 week after a repack, then go.
+  checked. It deletes the data.
   If Radarr still lists the download in its queue, Radarr drops or flags it on its next queue refresh.
 - Handles live 24 h, in memory (a daemon restart drops them: search again). URLs and magnets are
   never shown.
