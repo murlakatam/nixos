@@ -86,7 +86,7 @@ def probe(path):
             "language": s.get("tags", {}).get("language"), "title": s.get("tags", {}).get("title"),
             "default": bool(s.get("disposition", {}).get("default")), "forced": bool(s.get("disposition", {}).get("forced")),
         })
-    return {"path": path, "duration": float(j["format"]["duration"]), "streams": streams}
+    return {"path": path, "duration": float(j["format"].get("duration") or 0) or None, "streams": streams}  # None: raw stream
 
 
 def audio(p):
@@ -456,6 +456,7 @@ CUT = re.compile(r"урезанн|режиссёрск|режиссерск|exte
 DUB = re.compile(r"\bdub\b|дубляж|дублированн", re.I)
 MVO = re.compile(r"\b[MD]VO\b|многоголос|двухголос", re.I)
 AVO = re.compile(r"\b(AVO|VO)\b|одноголос|авторск", re.I)
+DISC = re.compile(r"\bDVD[59]\b|DVD-?Video|\bBDMV\b|Blu-?ray disc", re.I)
 EXT = re.compile(r"RUS\(ext\)|\b(AC3|MKA)\b.*\b(NTSC|PAL)\b|звуков(ая|ые) дорожк", re.I)
 
 
@@ -510,6 +511,9 @@ def score(kind, r, year):
     if re.search(r"\bENG\b|\beng\b", t):
         s += 5
         flags.append("eng")
+    if "ext-audio" not in flags and DISC.search(t):
+        s -= 40  # disc image: the film is split over VOB/m2ts files, unusable as a donor
+        flags.append("disc")
     if "ext-audio" not in flags:
         # no separate audio files: the whole video is downloaded, so size counts (70 GB remux -14, 2 GB rip -0.4)
         s -= min((r.get("size") or 0) / 1e9, 75) / 5
@@ -561,7 +565,7 @@ NO_META_DAYS = 1           # no file list after this: try the next donor
 STALL_DAYS = 7             # wanted files not complete after this: try the next donor
 NUDGE_AFTER = 2 * 3600     # bytes left unchanged this long: stop+start+reannounce the torrent (user saw Kiki stuck at 99%)
 NUDGE_EVERY = 6 * 3600     # at most one nudge per torrent in this time
-AUDIO_EXT = (".mka", ".ac3", ".eac3", ".dts", ".aac", ".flac", ".m4a", ".mp3", ".wav", ".opus")
+AUDIO_EXT = (".mka", ".ac3", ".eac3", ".dts", ".dtshd", ".thd", ".aac", ".flac", ".m4a", ".mp3", ".mpa", ".mp2", ".wav", ".opus")
 
 
 def job_path(jid):
@@ -671,6 +675,7 @@ def next_donor(j):
     if err:
         return save(j, None, f"add failed, retry next step: {err}")
     j["tried"].append(c["title"])
+    j.pop("choice", None)  # a hand-picked file belongs to the previous donor
     j["donor"] = {"title": c["title"], "score": round(s, 1), "flags": flags, "torrent": added["id"], "name": added.get("name"),
                   "added": int(time.time()), "selected": None}
     log(f"{j['id']}: donor {added['id']} {c['title']}")
@@ -735,6 +740,8 @@ def check_download(j):
         files = r.get("files") or []
         if not files:
             return drop_donor(j, "no metadata") if age > NO_META_DAYS else None
+        if any(re.search(r"(^|/)(VIDEO_TS|BDMV)/", f["name"]) for f in files):
+            return drop_donor(j, "disc image (VIDEO_TS/BDMV): no single file holds the film")
         want = pick_files(files)
         idx = {f["index"] for f in want}
         rest = [f["index"] for f in files if f["index"] not in idx]
@@ -859,12 +866,22 @@ def work_one(j):
         pick, why = pick_donor(j)
         if not pick:
             return save(j, "review", why)
-    a = argparse.Namespace(base=j["path"], donor=pick[0], out=out_dir, name=os.path.basename(out), base_ref=None,
+    donor = pick[0]
+    if probe(donor)["duration"] is None:
+        # raw elementary audio (.dtshd, .mpa): no duration to compare; rewrap into Matroska first (disk only, seconds)
+        donor = os.path.join(out_dir, "donor.mka")
+        w = subprocess.run([MKVMERGE, "-q", "-o", donor, pick[0]], capture_output=True)
+        log(f"rewrap {pick[0]} -> {donor}: exit {w.returncode}\n{w.stdout.decode(errors='replace')[-1000:]}")
+        if w.returncode > 1:  # 1 = warnings only (e.g. skipped invalid frames); the sync check judges the result
+            return save(j, "review", f"rewrap of {os.path.basename(pick[0])} failed (mkvmerge exit {w.returncode})")
+    a = argparse.Namespace(base=j["path"], donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
                            donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=60, dry_run=False, base_lang=j.get("lang"))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
+    if donor != pick[0]:
+        os.remove(donor)
     j["merges"] = j.get("merges", []) + [{"donor": pick[0], "exit": rc, "t": int(time.time())}]
     if rc == 0:
         save(j, "verified", "merged and verified")
