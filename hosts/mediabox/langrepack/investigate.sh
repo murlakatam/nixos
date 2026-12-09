@@ -16,14 +16,38 @@ if [[ -z $id || $id == */* || ! -f $jobs/$id.json ]]; then
 fi
 job=$jobs/$id.json
 
-running=$(hc ls --json | jq -r '[.terminals[] | select(.state == "live" and ((.name // "") | startswith("investigate-")))][0] | select(.) | "\(.name) (\(.address))"')
-if [[ -n $running ]]; then
-  echo "an investigation is already running: $running; one at a time" >&2
-  exit 3
-fi
+mark() { # langrepack investigating ..., retried while the timer holds the queue lock (a merge: a few minutes)
+  local rc
+  for _ in $(seq 10); do
+    rc=0
+    langrepack investigating "$@" || rc=$?
+    ((rc == 75)) || return "$rc"
+    sleep 30
+  done
+  return 75
+}
+
+# One at a time, by the queue's marks (the agent clears its own with --clear). Its tab keeps a shell after claude
+# ends, so a live terminal alone means nothing. A mark is stale when its terminal is gone, no longer runs claude,
+# or is older than 6 h: cleared here.
+now=$(date +%s)
+while IFS=$'\t' read -r mid term started; do
+  fg=$(hc get "$term" --json 2>/dev/null | jq -r 'select(.state == "live") | .foreground.argv[0] // ""' || true)
+  if [[ $fg == claude ]] && ((now - started < 6 * 3600)); then
+    echo "an investigation is already running: $mid in $term; one at a time" >&2
+    exit 3
+  fi
+  mark "$mid" --clear "stale mark cleared by langrepack-investigate (agent in $term gone or done)" >/dev/null ||
+    echo "warning: could not clear the stale mark on $mid" >&2
+done < <(jq -r 'select(.investigation) | [.id, .investigation.terminal, .investigation.started] | @tsv' "$jobs"/*.json)
 
 slug=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-20 | sed -E 's/-+$//')
 name=investigate-${slug:-job}
+# a finished investigation of the same job keeps its tab (and name) for the summary: this one gets a time suffix
+if hc ls --json | jq -e --arg n "$name" '.terminals[] | select(.state == "live" and .name == $n)' >/dev/null; then
+  name=investigate-${slug:0:14}-$(date +%H%M)
+  name=${name/--/-}
+fi
 stem=${id:0:80} # langrepack's merge log dirs are <yyyymmdd-hhmmss>-<stem>
 mapfile -t dirs < <(find "$logs" -mindepth 1 -maxdepth 1 -type d -name "????????-??????-$stem" 2>/dev/null | sort)
 
@@ -74,14 +98,9 @@ if [[ -z $addr || $addr == null ]]; then
   exit 1
 fi
 
-for _ in $(seq 10); do # the timer may hold the queue lock for a few minutes during a merge
-  if langrepack investigating "$id" --terminal "$addr" "$note"; then
-    echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
-    exit 0
-  elif (($? != 75)); then
-    break
-  fi
-  sleep 30
-done
+if mark "$id" --terminal "$addr" "$note"; then
+  echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
+  exit 0
+fi
 echo "$name: $addr started, but the card could not be marked investigating" >&2
 exit 1
