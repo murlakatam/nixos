@@ -760,14 +760,18 @@ def check_download(j):
     if age > STALL_DAYS:
         return drop_donor(j, f"stalled at {d['progress']} after {STALL_DAYS} days")
     now = time.time()
-    if t["leftUntilDone"] != d.get("left"):
-        d["left"], d["left_since"] = t["leftUntilDone"], now
-    elif now - d["left_since"] > NUDGE_AFTER and now - d.get("nudged", 0) > NUDGE_EVERY:
+    asked = d.pop("nudge_now", False)  # `langrepack nudge`: the user asked (the web page has no arr-tools access)
+    stuck = t["leftUntilDone"] == d.get("left") and now - d["left_since"] > NUDGE_AFTER
+    if asked or (stuck and now - d.get("nudged", 0) > NUDGE_EVERY):
         _, err = arr("transmission.nudge", "--id", tid)
         d["nudged"] = now  # also on error: once per NUDGE_EVERY, never every tick
-        idle = (now - d["left_since"]) / 3600
-        log(f"{j['id']}: torrent {tid} no progress for {idle:.1f} h at {d['progress']}: nudge {err or 'ok'}")
-        return save(j, None, f"no progress for {idle:.1f} h at {d['progress']}: nudged" + (f" (failed: {err})" if err else ""))
+        idle = (now - d.get("left_since", now)) / 3600
+        d["left"], d["left_since"] = t["leftUntilDone"], now
+        why = "nudged on request" if asked else f"no progress for {idle:.1f} h at {d['progress']}: nudged"
+        log(f"{j['id']}: torrent {tid} at {d['progress']}: {why}: {err or 'ok'}")
+        return save(j, None, why + (f" (failed: {err})" if err else ""))
+    if t["leftUntilDone"] != d.get("left"):
+        d["left"], d["left_since"] = t["leftUntilDone"], now
     save(j, None, f"downloading {d['progress']}")
 
 
@@ -962,6 +966,32 @@ def cmd_exempt(a):
     return 0
 
 
+def cmd_unexempt(a):
+    """Take a job off the exceptions list: back to the state it had before it was exempted."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] != "exempt":
+        print("no such exempt job", file=sys.stderr)
+        return 2
+    prev = next((h["state"] for h in reversed(j["history"]) if h["state"] != "exempt"), None)
+    if not prev:
+        print("job was exempt from the start: nothing to go back to (re-enqueue it)", file=sys.stderr)
+        return 2
+    save(j, prev, f"unexempted{': ' + a.why if a.why else ''}")
+    print(f"{j['id']}: {prev}")
+    return 0
+
+
+def cmd_nudge(a):
+    """Ask the next tick to stop+start+reannounce this job's donor torrent (the timer has the arr-tools access)."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] != "donor_download" or not j.get("donor"):
+        print("no such job downloading a donor", file=sys.stderr)
+        return 2
+    j["donor"]["nudge_now"] = True
+    save(j, None, "nudge requested: the next tick nudges the donor torrent")
+    return 0
+
+
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
 # User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
 
@@ -1121,6 +1151,13 @@ def main():
     x.add_argument("id")
     x.add_argument("why", help="reason, e.g. 'Belarusian film, no Russian dub exists (user)'")
     x.set_defaults(fn=cmd_exempt)
+    ux = sub.add_parser("unexempt", help="take a job off the exceptions list: back to its state before exempt")
+    ux.add_argument("id")
+    ux.add_argument("why", nargs="?", help="reason (optional)")
+    ux.set_defaults(fn=cmd_unexempt)
+    nu = sub.add_parser("nudge", help="ask the next tick to stop+start+reannounce a stuck donor torrent")
+    nu.add_argument("id")
+    nu.set_defaults(fn=cmd_nudge)
     pr = sub.add_parser("priority", help="queue order: a higher priority gets donors and merges first; 0 clears")
     pr.add_argument("id", help="job id or id prefix (sets every matching job)")
     pr.add_argument("n", type=int, nargs="?", help="priority (default: next, above every other job)")
@@ -1132,7 +1169,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "priority", "tick"):
+    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "unexempt", "nudge", "priority", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)

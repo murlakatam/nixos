@@ -26,6 +26,8 @@ langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y 
 langrepack priority <id|prefix>   # put it next: above every other job
 langrepack priority <id|prefix> N # explicit priority (higher first); 0 clears it
 langrepack exempt <id> "why"      # exceptions list: never searched or merged (e.g. no Russian dub exists)
+langrepack unexempt <id> ["why"]  # off the exceptions list: back to its state before exempt
+langrepack nudge <id>             # donor_download: the next tick stops+starts+reannounces the donor torrent
 langrepack choose <id> <file>     # a job in review: pick the donor audio file by hand (-> ready)
 langrepack override <hours>       # the room is free: allow merges outside 09:00-20:00 for N hours; 0 cancels
 langrepack search "Title" --year Y [--alt 'Русское'] [--kind base|donor]  # ranked candidates, a human picks
