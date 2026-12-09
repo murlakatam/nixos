@@ -116,6 +116,21 @@
         prune "$BACKUP" "$n"
       done
 
+      # 2b. langrepack queue state (job files incl. the exceptions list; ~150K) 8TB -> 2TB and 1TB.
+      # No --delete: a wiped or emptied queue can never wipe its backup (stale jobs are harmless).
+      JOBS=/srv/media/Transmission/repack/jobs
+      if [ ! -d "$JOBS" ]; then
+        echo "skip $JOBS (missing)"
+      elif [ "$DRY" = 1 ]; then
+        echo "would copy $JOBS -> $BACKUP/langrepack-jobs"
+      else
+        dsts=("$BACKUP/langrepack-jobs")
+        [ "$B2" = 1 ] && dsts+=("$SVC_MIRROR2/langrepack-jobs")
+        for dst in "''${dsts[@]}"; do
+          mkdir -p "$dst" && rsync -a "$JOBS/" "$dst/" && echo "copied $JOBS -> $dst"
+        done
+      fi
+
       # 3. archive 8TB -> 1TB, same pattern as the photos.
       if [ "$B2" = 1 ]; then
         src=$(snapshot_of "$ARCHIVE" "$MAIN")
