@@ -1,9 +1,71 @@
-# anibel: look up Belarusian dubs/subs on anibel.net (anime + cinema) for agents on this box.
-# Step 1: read-only `anibel search` / `anibel show` (public GraphQL + player API, no login, no media parsing).
-# Later steps add fetch (staging dir, own user) and add (import via arr-tools).
+# anibel: Belarusian dubs/subs from anibel.net (anime + cinema) for agents on this box.
+# Step 1: read-only `anibel search` / `anibel show` (public GraphQL + player API, no login).
+# Step 2: `anibel fetch` (as eugene) only queues a request in repack/anibel/queue/. anibel-fetch.path starts
+# anibel-fetch.service as its own static user `anibel` (group media): it downloads and remuxes (ffmpeg -c copy)
+# into repack/anibel/<slug>/. It parses untrusted media, so: network, but no home, no write outside its staging.
 {pkgs, ...}: let
-  anibel = pkgs.writers.writePython3Bin "anibel" {flakeIgnore = ["E501"];} (builtins.readFile ./anibel/anibel.py);
+  ffmpeg = pkgs.ffmpeg-headless;
+  src =
+    builtins.replaceStrings
+    [''"ANIBEL_FFMPEG", "ffmpeg"'' ''"ANIBEL_FFPROBE", "ffprobe"'']
+    [''"ANIBEL_FFMPEG", "${ffmpeg}/bin/ffmpeg"'' ''"ANIBEL_FFPROBE", "${ffmpeg}/bin/ffprobe"'']
+    (builtins.readFile ./anibel/anibel.py);
+  anibel = pkgs.writers.writePython3Bin "anibel" {flakeIgnore = ["E501"];} src;
+  # Made by `anibel fetch` (as eugene, owner of repack/) on first use, 2775 group media. No tmpfiles rule:
+  # tmpfiles refuses paths under Transmission/ -> repack/ (owner eugene) as an unsafe transition (see langrepack.nix).
+  staging = "/srv/media/Transmission/repack/anibel";
 in {
   environment.systemPackages = [anibel];
   home-manager.users.eugene.home.file.".claude/skills/anibel/SKILL.md".source = ./anibel/SKILL.md;
+
+  users.users.anibel = {
+    isSystemUser = true;
+    group = "media";
+    description = "anibel fetch worker";
+  };
+
+  # A request file in the queue starts the worker; it takes every request out of the queue (done or failed),
+  # so the path unit can't loop.
+  systemd.paths.anibel-fetch = {
+    wantedBy = ["paths.target"];
+    pathConfig.PathExistsGlob = "${staging}/queue/*.json";
+  };
+
+  systemd.services.anibel-fetch = {
+    description = "anibel fetch: download + remux queued anibel.net titles into ${staging}";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${anibel}/bin/anibel work";
+      User = "anibel";
+      Group = "media";
+      UMask = "0002";
+      ProtectSystem = "strict";
+      ReadWritePaths = ["-${staging}"];
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      # Network: anibel.net, *.anibel.stream, Google Drive. AF_UNIX for nscd (DNS).
+      RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
+      NoNewPrivileges = true;
+      CapabilityBoundingSet = "";
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      ProtectProc = "invisible";
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      LockPersonality = true;
+      SystemCallArchitectures = "native";
+      SystemCallFilter = ["@system-service" "~@privileged"];
+      # Downloads + stream copy only; keep it a quiet neighbour anyway.
+      CPUQuota = "200%";
+      Nice = 10;
+      IOSchedulingClass = "idle";
+      TimeoutStartSec = "12h";
+    };
+  };
 }

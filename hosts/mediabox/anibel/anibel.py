@@ -11,8 +11,14 @@ Any unexpected shape is an ApiChanged error (exit 3) naming what was expected, n
 import argparse
 import concurrent.futures
 import json
+import os
 import re
+import secrets
+import shutil
+import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,7 +35,7 @@ WORKERS = 6
 HLS_URL = re.compile(r"^https://video\.anibel\.net/([0-9a-f-]{36})(?:[?#]|$)")
 DRIVE_URL = re.compile(r"^https://drive\.google\.com/file/d/([A-Za-z0-9_-]{10,})(?:/|$)")
 MEDIA_LINE = re.compile(r"^#EXT-X-MEDIA:(.*)$", re.M)
-STREAM_LINE = re.compile(r"^#EXT-X-STREAM-INF:(.*)$", re.M)
+STREAM_LINE = re.compile(r"^#EXT-X-STREAM-INF:(.*)\n([^#\n].*)$", re.M)  # attributes, then the variant URI
 ATTR = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 
 
@@ -190,10 +196,10 @@ def hls_details(video_id):
         a = {k: val.strip('"') for k, val in ATTR.findall(line)}
         if a.get("TYPE") == "AUDIO":
             audio.append({"language": a.get("LANGUAGE"), "name": a.get("NAME"), "uri": a.get("URI")})
-    for line in STREAM_LINE.findall(master):
+    for line, uri in STREAM_LINE.findall(master):
         a = {k: val.strip('"') for k, val in ATTR.findall(line)}
-        if "RESOLUTION" in a:
-            video.append(a["RESOLUTION"])
+        if re.match(r"^\d+x\d+$", a.get("RESOLUTION", "")):
+            video.append((int(a["RESOLUTION"].split("x")[1]), a["RESOLUTION"], uri.strip()))
     if not audio or not video:
         raise ApiChanged(f"{master_url}: no audio renditions or video streams found")
     return {
@@ -202,7 +208,8 @@ def hls_details(video_id):
         "master": master_url,
         "audio": [a["language"] for a in audio],
         "renditions": audio,
-        "video": max(video, key=lambda r: int(r.split("x")[1]) if "x" in r else 0),
+        "video": max(video)[1],
+        "videoUri": max(video)[2],
         "subtitles": subs,
     }
 
@@ -269,6 +276,441 @@ def show(slug, episodes=None):
     }
 
 
+# ---- fetch: queue (client, as the caller) -------------------------------
+#
+# `anibel fetch` only writes a request into QUEUE. anibel-fetch.service (user anibel, group media,
+# network but no home and no write access outside STAGING) picks it up (`anibel work`), downloads and
+# remuxes there. So the untrusted media is only ever parsed by that user, never by the agent's.
+
+STAGING = os.environ.get("ANIBEL_STAGING", "/srv/media/Transmission/repack/anibel")
+QUEUE = os.path.join(STAGING, "queue")
+STATUS = os.path.join(STAGING, "status")
+WORK = os.path.join(STAGING, ".work")
+FFMPEG = os.environ.get("ANIBEL_FFMPEG", "ffmpeg")
+FFPROBE = os.environ.get("ANIBEL_FFPROBE", "ffprobe")
+SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:'!,()&+-]{0,150}$")
+MIN_FREE = 30 * 2**30  # stop before the media disk gets this full
+SEG_WORKERS = 8
+RETRIES = 4
+LANG3 = {"be": "bel", "bel": "bel", "en": "eng", "ja": "jpn", "jp": "jpn", "ru": "rus", "uk": "ukr", "pl": "pol",
+         "de": "ger", "fr": "fre", "es": "spa", "it": "ita", "ko": "kor", "zh": "chi", "pt": "por"}
+FINAL = ("done", "failed")
+
+
+def write_json(path, obj):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.chmod(tmp, 0o664)
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def out_dir(slug, out):
+    """--out is a folder under STAGING (the worker can write nowhere else); default STAGING/<slug>."""
+    d = os.path.realpath(os.path.join(STAGING, out or slug))
+    if os.path.commonpath([d, os.path.realpath(STAGING)]) != os.path.realpath(STAGING) or d == os.path.realpath(STAGING):
+        raise SystemExit(f"--out must be a folder under {STAGING}")
+    for bad in (QUEUE, STATUS, WORK):
+        if os.path.commonpath([d, os.path.realpath(bad)]) == os.path.realpath(bad):
+            raise SystemExit(f"--out can't be inside {bad}")
+    return d
+
+
+def enqueue(slug, episodes, audio_only, out, op="fetch"):
+    """op fetch: download; op rm: the worker deletes folder `out` (the caller can't: its files are the worker's)."""
+    if op == "rm":
+        folder = out_dir("-", out)
+        if not os.path.isdir(folder):
+            raise SystemExit(f"no folder {folder}")
+        slug = os.path.basename(folder)
+    else:
+        if not SLUG.match(slug):
+            raise SystemExit(f"bad slug {slug!r}")
+        parse_episodes(episodes)  # validate now, not in the worker
+        slug = media(slug)["slug"]  # fail now on a wrong slug
+        folder = out_dir(slug, out)
+    for d in (STAGING, QUEUE, STATUS):
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o2775)  # group media (setgid from repack/) may write: that's the worker
+    rid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+    req = {"id": rid, "op": op, "slug": slug, "episodes": episodes, "audioOnly": audio_only,
+           "out": folder, "requested": time.time()}
+    write_json(os.path.join(STATUS, rid + ".json"), {"id": rid, "request": req, "state": "queued", "lines": []})
+    write_json(os.path.join(QUEUE, rid + ".json"), req)
+    return rid
+
+
+def follow(rid, quiet=False):
+    """Print the worker's progress lines for one request until it is done or failed."""
+    path = os.path.join(STATUS, rid + ".json")
+    shown, last_state, last_prog, since = 0, None, None, time.time()
+    while True:
+        try:
+            st = read_json(path)
+        except (OSError, ValueError):
+            time.sleep(1)
+            continue
+        for line in st.get("lines", [])[shown:]:
+            print(line, flush=True)
+        shown = len(st.get("lines", []))
+        if st.get("progress") and st["progress"] != last_prog and not quiet:
+            print(f"  {st['progress']}", flush=True)
+        last_prog = st.get("progress")
+        if st["state"] != last_state:
+            last_state, since = st["state"], time.time()
+        if st["state"] in FINAL:
+            return st
+        if st["state"] == "queued" and time.time() - since > 120:
+            print("still queued after 2 min: is anibel-fetch.path active? (systemctl status anibel-fetch.path anibel-fetch)", flush=True)
+            since = time.time()
+        time.sleep(5)
+
+
+def status_list(limit):
+    if not os.path.isdir(STATUS):
+        return []
+    out = []
+    for name in sorted(os.listdir(STATUS), reverse=True)[:limit]:
+        if name.endswith(".json"):
+            try:
+                st = read_json(os.path.join(STATUS, name))
+            except (OSError, ValueError):
+                continue
+            r = st.get("request", {})
+            out.append({"id": st["id"], "state": st["state"], "op": r.get("op", "fetch"), "slug": r.get("slug"), "episodes": r.get("episodes"),
+                        "audioOnly": r.get("audioOnly"), "out": r.get("out"), "files": st.get("files", []),
+                        "progress": st.get("progress"), "last": (st.get("lines") or [None])[-1]})
+    return out
+
+
+# ---- fetch: worker (anibel-fetch.service) ---------------------------------
+
+
+class Status:
+    def __init__(self, rid, req):
+        self.path = os.path.join(STATUS, rid + ".json")
+        self.st = {"id": rid, "request": req, "state": "running", "lines": [], "files": [], "progress": None}
+        self.last = 0
+        self.lock = threading.Lock()
+        self.save()
+
+    def save(self):
+        write_json(self.path, self.st)
+
+    def line(self, text):
+        print(text, flush=True)  # journal
+        with self.lock:
+            self.st["lines"].append(time.strftime("%H:%M:%S ") + text)
+            self.st["progress"] = None
+            self.save()
+
+    def progress(self, text):
+        with self.lock:
+            self.st["progress"] = text
+            if time.time() - self.last > 5:
+                self.last = time.time()
+                self.save()
+
+    def finish(self, state, files=None):
+        self.st["state"] = state
+        self.st["progress"] = None
+        if files is not None:
+            self.st["files"] = files
+        self.save()
+
+
+def get_bytes(url, dest, headers=None):
+    """Download url to dest (atomic), with retries; resume a partial Drive file via Range."""
+    part = dest + ".part"
+    for attempt in range(1, RETRIES + 1):
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        h = {"User-Agent": UA, **(headers or {})}
+        if have:
+            h["Range"] = f"bytes={have}-"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=TIMEOUT) as r:
+                if (r.headers.get("Content-Type") or "").startswith("text/html"):
+                    raise ApiChanged(f"{url}: got an HTML page instead of a file (Drive quota/permission page?)")
+                mode = "ab" if have and r.status == 206 else "wb"
+                with open(part, mode) as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+            os.replace(part, dest)
+            return os.path.getsize(dest)
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and have:  # already complete
+                os.replace(part, dest)
+                return have
+            if e.code in (403, 404, 410) or attempt == RETRIES:
+                raise ApiChanged(f"GET {url}: HTTP {e.code}") from None
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            if attempt == RETRIES:
+                raise ApiChanged(f"GET {url}: {e}") from None
+        time.sleep(5 * attempt)
+
+
+def media_playlist(url):
+    """A VOD media playlist -> (init URL, [segment URLs]). Only the plain shape anibel serves is accepted."""
+    text = request(url)[0].decode("utf-8", "replace")
+    if not text.startswith("#EXTM3U") or "#EXT-X-ENDLIST" not in text:
+        raise ApiChanged(f"{url}: not a finished VOD playlist")
+    if "#EXT-X-KEY" in text or "#EXT-X-BYTERANGE" in text:
+        raise ApiChanged(f"{url}: encrypted or byte-range playlist; not supported")
+    m = re.search(r'^#EXT-X-MAP:URI="([^"]+)"', text, re.M)
+    segs = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    if not m or not segs:
+        raise ApiChanged(f"{url}: no init segment or no media segments")
+    base = url.rsplit("/", 1)[0] + "/"
+    return urllib.parse.urljoin(base, m.group(1)), [urllib.parse.urljoin(base, s) for s in segs]
+
+
+def fetch_track(url, dest, label, status, n_done, n_all):
+    """init + all segments of one HLS rendition -> one local fragmented MP4 at dest. Resumable per segment."""
+    if os.path.exists(dest):
+        return
+    init, segs = media_playlist(url)
+    d = dest + ".segs"
+    os.makedirs(d, exist_ok=True)
+    names = [os.path.join(d, "init.mp4")] + [os.path.join(d, f"{i:05d}.m4s") for i in range(len(segs))]
+    todo = [(u, p) for u, p in zip([init] + segs, names) if not os.path.exists(p)]
+    done = [len(names) - len(todo)]
+    lock = threading.Lock()
+
+    def one(job):
+        get_bytes(*job)
+        with lock:
+            done[0] += 1
+            status.progress(f"{label}: {done[0]}/{len(names)} segments (track {n_done}/{n_all})")
+
+    with concurrent.futures.ThreadPoolExecutor(SEG_WORKERS) as pool:
+        list(pool.map(one, todo))
+    with open(dest + ".part", "wb") as out:
+        for p in names:
+            with open(p, "rb") as f:
+                shutil.copyfileobj(f, out, 1 << 20)
+    os.replace(dest + ".part", dest)
+    shutil.rmtree(d)
+
+
+def probe(path):
+    r = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
+                        "format=duration:stream=index,codec_type,codec_name:stream_tags=language",
+                        "-of", "json", path], capture_output=True, text=True, timeout=300)
+    if r.returncode:
+        raise RuntimeError(f"ffprobe {os.path.basename(path)}: {r.stderr.strip()[-300:]}")
+    return json.loads(r.stdout)
+
+
+def ffmpeg(args, dest):
+    part = dest + ".part"
+    fmt = "matroska"
+    r = subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", *args, "-f", fmt, part],
+                       capture_output=True, text=True, timeout=3 * 3600)
+    if r.returncode:
+        raise RuntimeError(f"ffmpeg {os.path.basename(dest)}: {r.stderr.strip()[-500:]}")
+    os.chmod(part, 0o664)
+    os.replace(part, dest)
+
+
+def lang3(code):
+    return LANG3.get((code or "").lower(), (code or "und").lower())
+
+
+def mux_args(inputs, audio, subs):
+    """inputs: [path]; audio: [(input, stream, lang)] bel first; subs: [(input, stream, lang, title)]. Video from input 0."""
+    args = []
+    for p in inputs:
+        args += ["-i", p]
+    args += ["-map", "0:v:0"]
+    for i, s, _ in audio:
+        args += ["-map", f"{i}:{s}"]
+    for i, s, *_ in subs:
+        args += ["-map", f"{i}:{s}"]
+    args += ["-map_metadata", "-1", "-c", "copy"]
+    for n, (_, _, lang) in enumerate(audio):
+        args += [f"-metadata:s:a:{n}", f"language={lang}", f"-disposition:a:{n}", "default" if n == 0 else "0"]
+    for n, (_, _, lang, title) in enumerate(subs):
+        args += [f"-metadata:s:s:{n}", f"language={lang}"]
+        if title:
+            args += [f"-metadata:s:s:{n}", f"title={title}"]
+        # надпісы = signs/songs only: forced, so players show it under the Belarusian dub
+        args += [f"-disposition:s:{n}", "forced" if title == "надпісы" else "0"]
+    return args
+
+
+def episode_name(meta, n):
+    if meta["kind"] == "film":
+        return meta["slug"]
+    return f"{meta['slug']} - {int(n):02d}" if n == int(n) else f"{meta['slug']} - {n}"
+
+
+def free_ok():
+    free = shutil.disk_usage(STAGING).free
+    if free < MIN_FREE:
+        raise RuntimeError(f"only {free / 2**30:.0f} GiB free on the media disk (need {MIN_FREE / 2**30:.0f}); stopped")
+
+
+def fetch_hls(src, work, dest, audio_only, label, status):
+    langs = [r["language"] for r in src["renditions"]]
+    if "bel" not in langs and "be" not in langs:
+        raise RuntimeError(f"{label}: no Belarusian audio rendition (audio: {','.join(map(str, langs))})")
+    master = src["master"].rsplit("/", 1)[0] + "/"
+    bel = [r for r in src["renditions"] if r["language"] in ("bel", "be")][:1]
+    orig = [] if audio_only else [r for r in src["renditions"] if r["language"] not in ("bel", "be")]
+    tracks = [] if audio_only else [("video", urllib.parse.urljoin(master, src["videoUri"]))]
+    tracks += [(f"audio-{r['language']}", urllib.parse.urljoin(master, r["uri"])) for r in bel + orig]
+    for k, (name, url) in enumerate(tracks, 1):
+        fetch_track(url, os.path.join(work, name + ".mp4"), f"{label} {name}", status, k, len(tracks))
+    subs = []
+    if not audio_only:
+        for k, url in enumerate(src.get("subtitles") or []):
+            p = os.path.join(work, f"subs-{k}.ass")
+            if not os.path.exists(p):
+                u = urllib.parse.urlsplit(url)
+                get_bytes(urllib.parse.urlunsplit(u._replace(path=urllib.parse.quote(u.path))), p)
+            subs.append((p, os.path.splitext(urllib.parse.unquote(url.rsplit("/", 1)[-1]))[0]))
+    status.progress(f"{label}: remux")
+    if audio_only:
+        ffmpeg(["-i", os.path.join(work, tracks[0][0] + ".mp4"), "-map", "0:a:0", "-map_metadata", "-1", "-c", "copy",
+                "-metadata:s:a:0", "language=bel", "-disposition:a:0", "default"], dest)
+        return
+    inputs = [os.path.join(work, n + ".mp4") for n, _ in tracks] + [p for p, _ in subs]
+    audio = [(i, "a:0", lang3(r["language"])) for i, r in enumerate(bel + orig, 1)]
+    sub = [(len(tracks) + k, "s:0", "bel", title) for k, (_, title) in enumerate(subs)]
+    ffmpeg(mux_args(inputs, audio, sub), dest)
+
+
+def fetch_drive(src, work, dest, audio_only, label, status):
+    raw = os.path.join(work, "drive.mkv")
+    if not os.path.exists(raw):
+        status.progress(f"{label}: downloading Drive file {src.get('sourceName')} ({(src.get('size') or 0) / 1e9:.2f} GB)")
+        get_bytes(DRIVE_DOWNLOAD.format(src["id"]), raw)
+    if src.get("size") and os.path.getsize(raw) != src["size"]:
+        os.remove(raw)
+        raise RuntimeError(f"{label}: Drive file size {os.path.getsize(raw)} != {src['size']}; removed, retry")
+    streams = probe(raw)["streams"]
+    audio = [s for s in streams if s["codec_type"] == "audio"]
+    tagged = [s for s in audio if lang3((s.get("tags") or {}).get("language")) == "bel"]
+    if len(tagged) >= 1:
+        bel = tagged[0]
+    elif len(audio) == 1:
+        bel = audio[0]  # anibel's Drive dubs: one untagged Belarusian track
+    else:
+        raise RuntimeError(f"{label}: {len(audio)} audio tracks, none tagged bel; can't tell which is the dub")
+    status.progress(f"{label}: remux")
+    if audio_only:
+        ffmpeg(["-i", raw, "-map", f"0:{bel['index']}", "-map_metadata", "-1", "-c", "copy",
+                "-metadata:s:a:0", "language=bel", "-disposition:a:0", "default"], dest)
+        return
+    rest = [(0, str(s["index"]), lang3((s.get("tags") or {}).get("language"))) for s in audio if s is not bel]
+    subs = [(0, str(s["index"]), lang3((s.get("tags") or {}).get("language")), None) for s in streams if s["codec_type"] == "subtitle"]
+    args = mux_args([raw], [(0, str(bel["index"]), "bel")] + rest, subs)
+    ffmpeg(args + ["-map", "0:t?"], dest)  # keep font attachments for .ass
+
+
+def check_output(dest, audio_only, want_duration, label):
+    info = probe(dest)
+    streams = info["streams"]
+    audio = [s for s in streams if s["codec_type"] == "audio"]
+    if not audio or lang3((audio[0].get("tags") or {}).get("language")) != "bel":
+        raise RuntimeError(f"{label}: output's first audio track is not bel")
+    if not audio_only and not any(s["codec_type"] == "video" for s in streams):
+        raise RuntimeError(f"{label}: output has no video")
+    got = float(info["format"].get("duration") or 0)
+    if want_duration and abs(got - want_duration) > 5:
+        raise RuntimeError(f"{label}: duration {got:.0f} s, anibel says {want_duration:.0f} s")
+    return got
+
+
+def run_request(req, status):
+    slug = req["slug"]
+    meta = show(slug, parse_episodes(req["episodes"]))
+    out = out_dir(slug, os.path.relpath(req["out"], STAGING))
+    ext = ".mka" if req["audioOnly"] else ".mkv"
+    eps = [e for e in meta["episodes"] if e["dub"]]
+    skipped = [e["episode"] for e in meta["episodes"] if not e["dub"]]
+    if skipped:
+        status.line(f"no Belarusian dub, skipped: episodes {','.join(map(str, skipped))}")
+    if not eps:
+        raise RuntimeError("nothing to fetch: no dubbed episodes in the selection")
+    os.makedirs(out, exist_ok=True)
+    files, failed = [], []
+    for i, e in enumerate(eps, 1):
+        n = e["episode"]
+        label = f"[{i}/{len(eps)}] ep {n}" if meta["kind"] == "series" else meta["slug"]
+        dest = os.path.join(out, episode_name(meta, n) + ext)
+        if os.path.exists(dest):
+            status.line(f"{label}: already there: {os.path.basename(dest)}")
+            files.append(dest)
+            continue
+        src = next(s for s in e["sources"] if s["type"] == "dub")
+        work = os.path.join(WORK, f"{slug}-{n}-{'a' if req['audioOnly'] else 'f'}")
+        try:
+            free_ok()
+            os.makedirs(work, exist_ok=True)
+            t0 = time.time()
+            if src["host"] == "hls":
+                fetch_hls(src, work, dest, req["audioOnly"], label, status)
+            elif src["host"] == "drive":
+                fetch_drive(src, work, dest, req["audioOnly"], label, status)
+            else:
+                raise ApiChanged(f"{label}: unknown host {src['host']} ({src.get('url')})")
+            dur = check_output(dest, req["audioOnly"], src.get("duration"), label)
+            shutil.rmtree(work)
+            size = os.path.getsize(dest)
+            status.line(f"{label}: ok {os.path.basename(dest)} ({size / 1e9:.2f} GB, {hms(dur)}, {time.time() - t0:.0f} s)")
+            files.append(dest)
+        except (ApiChanged, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            status.line(f"{label}: FAILED: {e}  (rerun the same fetch to resume)")
+            failed.append(n)
+            if isinstance(e, ApiChanged) or "free on the media disk" in str(e):
+                break  # everything after would fail the same way
+    return files, failed
+
+
+def work():
+    """Service entry: run every queued request, oldest first; always take it out of the queue."""
+    if not os.path.isdir(QUEUE):
+        return 0
+    for name in sorted(os.listdir(QUEUE)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(QUEUE, name)
+        try:
+            req = read_json(path)
+            rid = req["id"]
+        except (OSError, ValueError, KeyError) as e:
+            print(f"bad request {name}: {e}; dropped", flush=True)
+            os.remove(path)
+            continue
+        status = Status(rid, req)
+        os.remove(path)
+        if req.get("op") == "rm":
+            try:
+                folder = out_dir("-", os.path.relpath(req["out"], STAGING))
+                shutil.rmtree(folder)
+                status.line(f"removed {folder}")
+                status.finish("done")
+            except (OSError, SystemExit) as e:
+                status.line(f"FAILED: rm: {e}")
+                status.finish("failed")
+            continue
+        status.line(f"start: {req['slug']} episodes {req['episodes'] or 'all'}{' audio only' if req['audioOnly'] else ''} -> {req['out']}")
+        try:
+            files, failed = run_request(req, status)
+        except (ApiChanged, NotFound, RuntimeError, OSError, SystemExit) as e:
+            status.line(f"FAILED: {e}")
+            status.finish("failed")
+            continue
+        status.line(f"{'done' if not failed else 'FAILED'}: {len(files)} file(s) in {req['out']}" + (f"; failed episodes {','.join(map(str, failed))}" if failed else ""))
+        status.finish("failed" if failed else "done", files)
+    return 0
+
+
 # ---- output ---------------------------------------------------------------
 
 
@@ -318,6 +760,19 @@ def main(argv=None):
     a.add_argument("slug")
     a.add_argument("--episodes", help="e.g. 1-3,5 (default: all)")
     a.add_argument("--json", action="store_true")
+    a = sub.add_parser("fetch", help="download dubbed episodes/film into the staging dir (runs in anibel-fetch.service)")
+    a.add_argument("slug")
+    a.add_argument("--episodes", help="e.g. 1-3,5 (default: all dubbed)")
+    a.add_argument("--audio-only", action="store_true", help="one .mka per episode with just the bel track")
+    a.add_argument("--out", help=f"folder under {STAGING} (default: <slug>)")
+    a.add_argument("--no-wait", action="store_true", help="queue and return; follow with `anibel status`")
+    a = sub.add_parser("status", help="recent fetch requests, or follow one")
+    a.add_argument("id", nargs="?")
+    a.add_argument("--limit", type=int, default=10)
+    a.add_argument("--json", action="store_true")
+    a = sub.add_parser("rm", help="delete a folder under the staging dir (done by the worker, which owns the files)")
+    a.add_argument("folder", help=f"folder name under {STAGING}, e.g. a slug")
+    sub.add_parser("work", help="(anibel-fetch.service only) run the queued fetch requests")
     args = p.parse_args(argv)
     try:
         if args.cmd == "search":
@@ -326,7 +781,26 @@ def main(argv=None):
         elif args.cmd == "show":
             res = show(args.slug, parse_episodes(args.episodes))
             json.dump(res, sys.stdout, ensure_ascii=False, indent=1) if args.json else print_show(res)
-        if args.json:
+        elif args.cmd == "fetch":
+            rid = enqueue(args.slug, args.episodes, args.audio_only, args.out)
+            print(f"queued {rid}" + ("; follow: anibel status " + rid if args.no_wait else ""), flush=True)
+            if not args.no_wait:
+                return 0 if follow(rid)["state"] == "done" else 1
+        elif args.cmd == "rm":
+            rid = enqueue(None, None, False, args.folder, op="rm")
+            return 0 if follow(rid, quiet=True)["state"] == "done" else 1
+        elif args.cmd == "status":
+            if args.id:
+                return 0 if follow(args.id)["state"] == "done" else 1
+            res = status_list(args.limit)
+            if args.json:
+                json.dump(res, sys.stdout, ensure_ascii=False, indent=1)
+            for r in [] if args.json else res:
+                print(f"{r['id']}  {r['state']:7} {r.get('op') or 'fetch'} {r['slug']} eps {r['episodes'] or 'all'}{' audio-only' if r['audioOnly'] else ''}  {len(r['files'])} file(s)")
+                print(f"    {r['progress'] or r['last'] or ''}")
+        elif args.cmd == "work":
+            return work()
+        if getattr(args, "json", False):
             print()
     except NotFound as e:
         print(f"anibel: {e}", file=sys.stderr)
