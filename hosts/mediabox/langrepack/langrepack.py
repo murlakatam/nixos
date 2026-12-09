@@ -1026,19 +1026,26 @@ def resume_orphans():
             swap(j, j["out"], st)  # library.swap refuses if the library file changed meanwhile
 
 
+TICK_BUDGET = 10 * 60  # seconds of CPU work a tick may start new units in
+
+
 def cmd_tick(a):
     resume_orphans()
     step_jobs(None)
     cleanup()
-    if in_window(a.window):
-        for j in ordered(load_jobs()):
-            if j["state"] in ("ready", "retag"):
-                try:
-                    work_one(j)
-                except Exception as e:
-                    save(j, "review", f"crash in work: {type(e).__name__}: {e}"[:300])
-                    traceback.print_exc()
-                break  # one CPU job per tick; the next tick takes the next one
+    # work through ready units until the budget is spent (a 26-episode season would take 6.5 h at one per tick);
+    # a unit already started always finishes, and each unit is tried at most once per tick
+    start, tried = time.time(), set()
+    while in_window(a.window) and time.time() - start < TICK_BUDGET:
+        j = next((j for j in ordered(load_jobs()) if j["state"] in ("ready", "retag") and j["id"] not in tried), None)
+        if not j:
+            break
+        tried.add(j["id"])
+        try:
+            work_one(j)
+        except Exception as e:
+            save(j, "review", f"crash in work: {type(e).__name__}: {e}"[:300])
+            traceback.print_exc()
     if a.window == "daytime" and time.time() < override_until():
         print(f"override: merging outside the window until {time.strftime('%H:%M', time.localtime(override_until()))}")
     return cmd_status(argparse.Namespace(json=False))
