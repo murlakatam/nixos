@@ -305,9 +305,14 @@ def order_args(tracks):
     return aud, [f"{fno}:{st['index']}" for fno, st, _ in aud]
 
 
-def apply_lang(p, lang, force=False):
+def apply_lang(p, lang, force=False, track_langs=None):
     """Untagged (und/none) audio tracks get `lang` (user-confirmed, e.g. from a Belarusian file name); mux writes it.
-    force: the user says the file's only audio track is `lang` whatever its tag says (enqueue-series checks one track)."""
+    force: the user says the file's only audio track is `lang` whatever its tag says (enqueue-series checks one track).
+    track_langs: per audio position instead, for untagged tracks (Infinity Train S2+: rus, eng)."""
+    if track_langs:
+        for st, tl in zip(audio(p), track_langs):
+            if st["language"] in (None, "und"):
+                st["language"], st["lang_set"] = tl, True
     if lang:
         for st in audio(p):
             if st["language"] in (None, "und") or (force and st["language"] != lang):
@@ -397,7 +402,8 @@ def cmd_merge(a):
 
 
 def merge(a, report):
-    bp, dp = apply_lang(probe(a.base), getattr(a, "base_lang", None), getattr(a, "base_lang_force", False)), probe(a.donor)
+    bp = apply_lang(probe(a.base), getattr(a, "base_lang", None), getattr(a, "base_lang_force", False), getattr(a, "base_track_langs", None))
+    dp = probe(a.donor)
     report["probe"] = {"base": bp, "donor": dp}
     for name, p in (("base", bp), ("donor", dp)):
         log(f"{name}: {p['duration']:.1f}s, audio " + ", ".join(
@@ -975,7 +981,7 @@ def work_one(j):
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(j["path"]))[0] + ".mkv")
     if j["state"] == "retag":
-        p = apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False))
+        p = apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False), j.get("track_langs"))
         if not needs_retag(p) and not any(s.get("lang_set") for s in audio(p)):
             return save(j, "done", "order and flags already right")
         retag(p, out)
@@ -999,7 +1005,7 @@ def work_one(j):
     a = argparse.Namespace(base=j["path"], donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
                            donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=30 if "episode" in j else 60, dry_run=False, base_lang=j.get("lang"),
-                           base_lang_force=j.get("lang_force", False))
+                           base_lang_force=j.get("lang_force", False), base_track_langs=j.get("track_langs"))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
@@ -1226,18 +1232,25 @@ def cmd_enqueue_series(a):
     made = {}
     for (s_, e), path in sorted(eps.items()):
         jid = f"{slug}.S{s_:02d}E{e:03d}"
-        if os.path.exists(job_path(jid)):
+        old = load_jobs([jid])
+        if old and not (old[0]["state"] == "confirm_lang" and (a.lang or a.track_langs)):
             skipped.append(f"{jid}: job exists")
             continue
         p = probe(path)
         n_audio = len(audio(p))
         force = a.force_lang and n_audio == 1
-        p = apply_lang(p, a.lang, force)
+        tls = a.track_langs.split(",") if a.track_langs else None
+        p = apply_lang(p, a.lang, force, tls)
         j = {"id": jid, "path": path, "title": title, "alt": a.alt or [], "year": year, "created": int(time.time()),
              "series": title, "series_dir": root, "season": s_, "episode": e,
-             "audio": [x["language"] for x in audio(p)], "tried": [], "donor": None, "lang": a.lang, "lang_force": force}
+             "audio": [x["language"] for x in audio(p)], "tried": [], "donor": None, "lang": a.lang, "lang_force": force,
+             "track_langs": tls}
+        if old:  # a confirm_lang job, now with the user's languages: keep its history
+            j["history"], j["created"] = old[0]["history"], old[0]["created"]
         if a.force_lang and not force:
             save(j, "confirm_lang", f"--force-lang needs exactly one audio track, found {n_audio}")
+        elif tls and n_audio != len(tls):
+            save(j, "confirm_lang", f"--track-langs gives {len(tls)} languages, the file has {n_audio} audio tracks")
         else:
             save(j, classify(p), "enqueued (series)")
         made[j["state"]] = made.get(j["state"], 0) + 1
@@ -1474,6 +1487,7 @@ def main():
     es.add_argument("--year", type=int)
     es.add_argument("--lang", help="language of untagged audio, user-confirmed, e.g. bel")
     es.add_argument("--force-lang", action="store_true", help="the only audio track is --lang whatever its tag says (user)")
+    es.add_argument("--track-langs", help="untagged audio by position, e.g. rus,eng (user); also relabels confirm_lang jobs")
     es.set_defaults(fn=cmd_enqueue_series)
     mp = sub.add_parser("map", help="dry run: map a season pack's files to a series' episode jobs")
     mp.add_argument("series", help="series title (prefix)")
