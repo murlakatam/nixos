@@ -1016,6 +1016,68 @@ def op_library_purge_replaced(lock, args):
     return {"dryRun": dry, "purged": purged, "bytes": nbytes, "keepDays": KEEP_REPLACED_DAYS, "skipped": skipped[:20]}
 
 
+# ---- move between root folders (e.g. Kids <-> Regular) ----------------------
+
+MOVE_WAIT = 100  # s; Radarr/Sonarr move files in a background command after the PUT
+
+
+class Mover:
+    def __init__(self, radarr, sonarr, plex, lock):
+        self.radarr, self.sonarr, self.plex, self.lock = radarr, sonarr, plex, lock
+
+
+def arr_move(m, arr, kind, idkey, args):
+    """Point a movie/series at another configured root folder with moveFiles=true (what the user
+    did by hand for 'I Swear (2025)'), wait for the folder to land, then Plex-scan old and new."""
+    iid = positive_int(args, "id")
+    root = args.get("root")
+    if not isinstance(root, str) or not root.startswith("/"):
+        raise OpError("root must be an absolute path")
+    roots = sorted(os.path.normpath(str(r.get("path", ""))) for r in arr.get("rootfolder") or [])
+    root = os.path.normpath(root)
+    if root not in roots:
+        raise OpError(f"root must be one of {arr.name}'s root folders: {roots}")
+    obj = arr.get(f"{kind}/{iid}") or {}
+    cur = os.path.normpath(str(obj.get("path") or "/"))
+    new = os.path.join(root, os.path.basename(cur))
+    for p in (cur, new):
+        if not in_root(os.path.realpath(p), os.path.realpath(LIBRARY)) or p == LIBRARY:
+            raise OpError(f"{p} is not under {LIBRARY}")
+    if os.path.dirname(cur) == root:
+        raise OpError(f"{kind} {iid} is already in {root}")
+    if os.path.lexists(new):
+        raise OpError(f"{new} already exists")
+    queued = [r for r in (arr.get("queue", pageSize=500).get("records") or []) if r.get(idkey) == iid]
+    if queued:
+        raise OpError(f"{kind} {iid} has {len(queued)} queue item(s); move it once they are imported or removed")
+    had_files = os.path.isdir(cur)
+    with m.lock:  # not during a library.swap
+        obj["path"], obj["rootFolderPath"] = new, root
+        arr.request(f"{kind}/{iid}", obj, {"moveFiles": "true"}, method="PUT")
+        moved, deadline = not had_files, time.time() + MOVE_WAIT
+        while not moved and time.time() < deadline:
+            time.sleep(2)
+            moved = os.path.isdir(new) and not os.path.lexists(cur)
+    scans = []
+    if moved and had_files:
+        for p in (cur, new):
+            try:
+                scans.append(op_plex_scan(m.plex, {"path": p}))
+            except OpError as e:
+                scans.append({"path": p, "error": str(e)})
+    log(f"{arr.name}.move {kind} {iid}: {cur} -> {new} ({'moved' if moved else 'still moving after %d s' % MOVE_WAIT})")
+    return {"id": iid, "title": obj.get("title"), "from": cur, "to": new, "moved": moved, "plex": scans,
+            **({} if moved else {"note": "Radarr/Sonarr is still moving files; run plex.scan on both folders later"})}
+
+
+def op_radarr_move(m, args):
+    return arr_move(m, m.radarr, "movie", "movieId", args)
+
+
+def op_sonarr_move(m, args):
+    return arr_move(m, m.sonarr, "series", "seriesId", args)
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
@@ -1037,6 +1099,8 @@ OPS = {
     "transmission.remove": ("seeding", op_transmission_remove),
     "transmission.retire": ("seeding", op_transmission_retire),
     "library.swap": ("library", op_library_swap),
+    "radarr.move": ("mover", op_radarr_move),
+    "sonarr.move": ("mover", op_sonarr_move),
     "library.purge-replaced": ("library", op_library_purge_replaced),
     "sonarr.series": ("sonarr", op_sonarr_series),
     "sonarr.lookup": ("sonarr", op_sonarr_lookup),
@@ -1112,6 +1176,7 @@ def serve():
     srv.donors = Donors(srv.prowlarr, srv.transmission)
     srv.library = threading.Lock()
     srv.seeding = Seeding(srv.transmission, srv.radarr, srv.sonarr)
+    srv.mover = Mover(srv.radarr, srv.sonarr, srv.plex, srv.library)
     log(f"listening on {SOCK}, allowed uids {sorted(allowed)}")
     srv.serve_forever()
 
@@ -1189,6 +1254,10 @@ def main():
     s.add_argument("--new", required=True, help="file under /srv/media/Transmission/repack (chmod 664)")
     s.add_argument("--expect-inode", dest="expect_inode", type=int, required=True, help="old's inode at probe time")
     s.add_argument("--expect-mtime", dest="expect_mtime", type=int, required=True, help="old's mtime (s) at probe time")
+    for name, what in (("radarr.move", "movie"), ("sonarr.move", "series")):
+        s = sub.add_parser(name, help=f"move a {what} to another root folder (files too), then Plex-scan both")
+        s.add_argument("--id", type=int, required=True, help=f"{name.split('.')[0].capitalize()} {what} id")
+        s.add_argument("--root", required=True, help="one of its root folders, e.g. /srv/media/Media/Movies/Regular")
     s = sub.add_parser("library.purge-replaced", help="delete repack/.replaced/<date>/ older than 7 days")
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only report")
     s = sub.add_parser("sonarr.series", help="series already in Sonarr")

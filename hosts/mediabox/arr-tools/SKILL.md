@@ -115,6 +115,19 @@ arr-tools sonarr.command --id 1234
 Output is JSON: `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
 Exit code 0 ok, 1 op error, 2 daemon unreachable.
 
+## Move between root folders (e.g. Kids <-> Regular)
+
+```sh
+arr-tools radarr.move --id 16 --root /srv/media/Media/Movies/Regular
+arr-tools sonarr.move --id 7 --root "/srv/media/Media/TV Shows/Kids"
+```
+
+- `--root` must be one of Radarr's/Sonarr's own root folders (the error lists them). The folder keeps its
+  name. Radarr/Sonarr move the files; the op waits up to 100 s, then Plex-scans the old and new folders.
+  `moved: false` means it's still moving: run `plex.scan` on both later.
+- Refused while the movie/series has a queue item, or if the target folder already exists. Waits for
+  any running `library.swap`; a swap planned on the old path will then refuse (probe again).
+
 ## Library swap (repack in place)
 
 ```sh
