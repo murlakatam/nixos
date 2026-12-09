@@ -651,8 +651,8 @@ def cmd_status(a):
         d = j.get("donor") or j.get("bel_base") or {}
         extra = f" torrent {d.get('torrent')} {d.get('progress', '')}" if d else ""
         print(f"{j['state']:15} {j['id'][:60]:60}{extra}  {j['history'][-1]['note'][:80]}")
-    for j in load_season_donors():
-        d = j.get("donor") or {}
+    for j in load_season_donors() + load_season_donors("bases"):
+        d = j.get("donor") or j.get("bel_base") or {}
         extra = f" torrent {d.get('torrent')} {d.get('progress', '')}" if d else ""
         print(f"{j['state']:15} {j['id'][:60]:60}{extra}  {j['history'][-1]['note'][:80]}")
     return 0
@@ -672,7 +672,7 @@ def norm(x):
     return " " + re.sub(r"[\W_]+", " ", x.lower()).strip() + " "
 
 
-def pack_fits(title, names, season):
+def pack_fits(title, names, season, strict=False):
     """A season-pack candidate: names one of our titles, its season range (if any) holds our season, and it isn't
     an unfinished season ('Серии: 1-12 из 20', 'E12 of 24'). The file map after the metadata is the real check."""
     if not any(norm(n) in norm(title) for n in names):
@@ -686,8 +686,9 @@ def pack_fits(title, names, season):
         hi = int(m.group(2) or lo)
         if not lo <= season <= hi:
             return False
-    elif season != 1:
+    elif season != 1 or strict:
         return False  # no season in the title: likely the first or a whole-series pack; only trust it for season 1
+        # (strict: baravik names series packs S01.., so a title without one is a film or special)
     for rx in (r"Серии\s*:?\s*\d+\s*[-–]\s*(\d+)\s*из\s*(\d+)", r"\bE(?:\d+-)?(\d+)(?:\+\d+)?\s*of\s*(\d+)"):
         m = re.search(rx, title, re.I)
         if m and int(m.group(1)) < int(m.group(2)):
@@ -797,15 +798,15 @@ def check_download(j, slot="donor"):
             return drop_donor(j, "no metadata", slot) if age > NO_META_DAYS else None
         if any(re.search(r"(^|/)(VIDEO_TS|BDMV)/", f["name"]) for f in files):
             return drop_donor(j, "disc image (VIDEO_TS/BDMV): no single file holds the film", slot)
-        if slot == "bel_base":
+        if slot == "bel_base" and "eps" not in j:
             vids = [f for f in files if f["name"].lower().endswith(VIDEO_EXT) and not re.search(r"(^|/)sample", f["name"], re.I)]
             if not vids:
                 return drop_donor(j, "no video file in the baravik release", slot)
             want = [max(vids, key=lambda f: f["length"])]
         elif "eps" in j:
-            m, problems = map_season([f["name"] for f in files], j["season"], j["eps"])
+            m, problems = map_season([f["name"] for f in files], j["season"], j["eps"], video=slot == "bel_base")
             if problems:
-                return drop_donor(j, "pack doesn't fit the season: " + "; ".join(problems))
+                return drop_donor(j, "pack doesn't fit the season: " + "; ".join(problems), slot)
             d["map"] = {str(e): n for e, n in m.items()}
             want = [f for f in files if f["name"] in m.values()]
         else:
@@ -824,7 +825,7 @@ def check_download(j, slot="donor"):
     if t["leftUntilDone"] == 0:
         d["files"] = [os.path.join(d["downloadDir"], n) for n in d["selected"]]
         if "eps" in j:
-            return season_ready(j)
+            return base_season_ready(j) if slot == "bel_base" else season_ready(j)
         if slot == "bel_base":
             d["done"] = int(time.time())  # the month of seeding counts from here
             return save(j, "ready", f"baravik base complete: {os.path.basename(d['files'][0])}")
@@ -856,8 +857,9 @@ def season_key(j):
     return re.sub(r"E\d+$", "", j["id"])  # Series.S01E005 -> Series.S01
 
 
-def load_season_donors():
-    d = os.path.join(JOBS, "donors")
+def load_season_donors(sub="donors"):
+    """Season pseudo-jobs: donors/ (Russian season packs, 5c) or bases/ (baravik season packs, 5d)."""
+    d = os.path.join(JOBS, sub)
     if not os.path.isdir(d):
         return []
     out = []
@@ -870,7 +872,8 @@ def load_season_donors():
 
 def in_flight():
     """Donor torrents downloading: films one each, a season pack once for all its episodes."""
-    return sum(x["state"] in ("donor_download", "base_download") for x in load_jobs() + load_season_donors())
+    return sum(x["state"] in ("donor_download", "base_download")
+               for x in load_jobs() + load_season_donors() + load_season_donors("bases"))
 
 
 def season_ready(sd):
@@ -898,7 +901,10 @@ def step_jobs(ids):
     for sd in load_season_donors():
         if sd["state"] == "donor_download":
             check_download(sd)
-    for j in jobs:
+    for sd in load_season_donors("bases"):
+        if sd["state"] == "base_download":
+            check_download(sd, "bel_base")
+    for j in jobs + load_season_donors("bases"):
         if j["state"] == "bel_found" and in_flight() < MAX_IN_FLIGHT:
             next_base(j)
     for j in jobs:
@@ -1226,12 +1232,13 @@ def folder_season(path):
     return int(m.group(1)) if m else None
 
 
-def map_season(files, season, episodes):
-    """Season-pack file names -> {episode: file} for one season. (mapping, problems); usable only without problems."""
+def map_season(files, season, episodes, video=False):
+    """Season-pack file names -> {episode: file} for one season. (mapping, problems); usable only without problems.
+    video: map the video files only (a baravik pack that becomes the base)."""
     got, dup, problems = {}, set(), []
-    aud = [f for f in files if f.lower().endswith(AUDIO_EXT) and not re.search(r"\b(UA|UKR)\b|укр", f, re.I)]
+    aud = [] if video else [f for f in files if f.lower().endswith(AUDIO_EXT) and not re.search(r"\b(UA|UKR)\b|укр", f, re.I)]
     for f in aud or files:  # a pack with separate audio: map those (as pick_files does for films)
-        if not f.lower().endswith(AUDIO_EXT + VIDEO_EXT) or re.search(r"(^|/)sample", f, re.I):
+        if not f.lower().endswith(VIDEO_EXT if video else AUDIO_EXT + VIDEO_EXT) or re.search(r"(^|/)sample", f, re.I):
             continue
         s_, e = parse_episode(f)
         if e is None or (s_ is not None and s_ != season):
@@ -1327,18 +1334,22 @@ RECHECK_DAYS = 7
 BASE_SEED_DAYS = 30  # user rule: baravik torrents seed a month
 
 
-def bel_hits(j):
-    """Baravik releases for a rus_only film, best first: title named, year within 1, alive."""
+def bel_hits(j, season=None):
+    """Baravik releases for a rus_only film (or one season of a series), best first: title named, alive; films
+    within 1 year, seasons by pack_fits."""
     res, errs, names = [], [], [j["title"]] + j.get("alt", [])
     for t in names:
-        r, err = arr("prowlarr.search", "--query", f"{t} {j['year'] or ''}".strip(), "--indexer", INDEXERS["base"])
+        q = t if season else f"{t} {j['year'] or ''}".strip()
+        r, err = arr("prowlarr.search", "--query", q, "--indexer", INDEXERS["base"])
         if err:
             errs.append(err)
             continue
         for c in r:
+            if season and not pack_fits(c["title"], names, season, strict=True):
+                continue
             if not any(norm(n) in norm(c["title"]) for n in names):
                 continue
-            sc, flags = score("base", c, j["year"])
+            sc, flags = score("base", c, None if season else j["year"])
             if sc is not None and "dead" not in flags and "cut" not in flags and all(c["title"] != x["title"] for x in res):
                 res.append({"title": c["title"], "handle": c["handle"], "score": round(sc, 1), "size": c.get("size")})
     return sorted(res, key=lambda x: -x["score"]), errs
@@ -1367,10 +1378,44 @@ def recheck_bel(force=False):
             j["bel_hits"] = hits
             save(j, "bel_found", f"baravik has it: {hits[0]['title'][:90]}")
             found += 1
+    groups, have = {}, {sd["id"].split("/", 1)[1]: sd for sd in load_season_donors("bases")}
+    for j in ordered(load_jobs()):
+        if j["state"] == "rus_only" and j.get("episode") is not None:
+            groups.setdefault(season_key(j), []).append(j)
+    for key, eps in groups.items():
+        sd = have.get(key)
+        if sd and sd["state"] in ("base_download", "ready"):
+            continue
+        e0 = eps[0]
+        sd = sd or {"id": f"bases/{key}", "title": e0["title"], "alt": e0.get("alt", []), "year": e0.get("year"),
+                    "season": e0["season"], "base_tried": [], "created": int(time.time())}
+        hits, errs = bel_hits(sd, sd["season"])
+        hits = [h for h in hits if h["title"] not in sd.get("base_tried", [])]
+        if errs and not hits:
+            failed += 1
+            continue
+        if hits:
+            sd["eps"], sd["bel_hits"] = sorted(j["episode"] for j in eps), hits
+            save(sd, "bel_found", f"baravik has season {sd['season']}: {hits[0]['title'][:80]}")
+            found += 1
     print(f"recheck-bel: {found} found, {failed} searches failed")
     if not failed:
         with open(stamp, "w") as f:
             f.write(str(int(time.time())))
+
+
+def base_season_ready(sd):
+    """Baravik season pack complete: each rus_only episode it maps gets its file as the base and goes to ready."""
+    d, key, n = sd["bel_base"], sd["id"].split("/", 1)[1], 0
+    d["done"] = int(time.time())
+    for j in load_jobs():
+        if j.get("episode") is not None and season_key(j) == key and j["state"] == "rus_only" and str(j["episode"]) in d["map"]:
+            j["base_key"] = key
+            j["bel_base"] = {k: d[k] for k in ("title", "torrent", "name", "added", "done")}
+            j["bel_base"]["files"] = [os.path.join(d["downloadDir"], d["map"][str(j["episode"])])]
+            save(j, "ready", f"baravik season pack complete: {os.path.basename(j['bel_base']['files'][0])}")
+            n += 1
+    return save(sd, "ready", f"baravik pack complete: {n} episodes ready")
 
 
 def next_base(j):
@@ -1461,6 +1506,8 @@ def cleanup():
         if j["state"] == "swapped" and j.get("bel_base"):
             save(j, "done", f"repacked on the baravik base; its torrent seeds {BASE_SEED_DAYS} days")
         b = j.get("bel_base") or {}
+        if j.get("base_key"):
+            continue  # an episode: its baravik season pack is removed with the season (below)
         if j["state"] == "done" and b.get("done") and not b.get("removed") and time.time() - b["done"] > BASE_SEED_DAYS * 86400:
             t, err = find_torrent(b)
             if t and not err:
@@ -1470,6 +1517,18 @@ def cleanup():
             else:
                 b["removed"] = int(time.time())
                 save(j, None, f"baravik base seeded {BASE_SEED_DAYS} days; torrent removed")
+    for sd in load_season_donors("bases"):
+        key, b = sd["id"].split("/", 1)[1], sd.get("bel_base") or {}
+        eps = [j for j in load_jobs() if j.get("base_key") == key]
+        if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps) \
+                and time.time() - b.get("done", time.time()) > BASE_SEED_DAYS * 86400:
+            t, err = find_torrent(b)
+            if t and not err:
+                _, err = arr("transmission.remove", "--id", str(t["id"]))
+            if err:
+                print(f"{sd['id']}: baravik pack not removed, retry next tick: {err}", file=sys.stderr)
+            else:
+                save(sd, "done", f"season done, seeded {BASE_SEED_DAYS} days; baravik torrent removed")
     for j in jobs:
         if j["state"] == "swapped" and j.get("donor_key"):
             save(j, "done", "repacked; the season donor stays until every episode is done")
