@@ -10,11 +10,13 @@ Any unexpected shape is an ApiChanged error (exit 3) naming what was expected, n
 
 import argparse
 import concurrent.futures
+import grp
 import json
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -286,6 +288,7 @@ STAGING = os.environ.get("ANIBEL_STAGING", "/srv/media/Transmission/repack/anibe
 QUEUE = os.path.join(STAGING, "queue")
 STATUS = os.path.join(STAGING, "status")
 WORK = os.path.join(STAGING, ".work")
+GROUP = "media"  # the worker's group (anibel-fetch.service)
 FFMPEG = os.environ.get("ANIBEL_FFMPEG", "ffmpeg")
 FFPROBE = os.environ.get("ANIBEL_FFPROBE", "ffprobe")
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:'!,()&+-]{0,150}$")
@@ -334,9 +337,18 @@ def enqueue(slug, episodes, audio_only, out, op="fetch"):
         parse_episodes(episodes)  # validate now, not in the worker
         slug = media(slug)["slug"]  # fail now on a wrong slug
         folder = out_dir(slug, out)
-    for d in (STAGING, QUEUE, STATUS):
-        os.makedirs(d, exist_ok=True)
-        os.chmod(d, 0o2775)  # group media (setgid from repack/) may write: that's the worker
+    # The worker writes here as group media. The caller (eugene) isn't in that group, so a chmod by it would
+    # drop the setgid bit: make the dirs with the right mode instead; group media + setgid come from repack/.
+    old = os.umask(0o002)
+    try:
+        for d in (STAGING, QUEUE, STATUS):
+            os.makedirs(d, mode=0o2775, exist_ok=True)
+            st = os.stat(d)
+            if st.st_mode & 0o2070 != 0o2070 or st.st_gid != grp.getgrnam(GROUP).gr_gid:
+                raise SystemExit(f"{d}: must be group {GROUP}, mode 2775 (setgid, group-writable) so the worker can write; "
+                                 f"is {grp.getgrgid(st.st_gid).gr_name} {stat.S_IMODE(st.st_mode):o}. Fix by hand, or ask the user.")
+    finally:
+        os.umask(old)
     rid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
     req = {"id": rid, "op": op, "slug": slug, "episodes": episodes, "audioOnly": audio_only,
            "out": folder, "requested": time.time()}
@@ -687,8 +699,12 @@ def work():
             print(f"bad request {name}: {e}; dropped", flush=True)
             os.remove(path)
             continue
-        status = Status(rid, req)
-        os.remove(path)
+        os.remove(path)  # first: whatever happens next, this request can't re-trigger anibel-fetch.path
+        try:
+            status = Status(rid, req)
+        except OSError as e:
+            print(f"request {rid}: can't write its status file: {e}; dropped", flush=True)
+            continue
         if req.get("op") == "rm":
             try:
                 folder = out_dir("-", os.path.relpath(req["out"], STAGING))

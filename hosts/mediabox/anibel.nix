@@ -27,12 +27,16 @@ in {
   # A request file in the queue starts the worker; it takes every request out of the queue (done or failed),
   # so the path unit can't loop.
   systemd.paths.anibel-fetch = {
+    description = "anibel fetch queue: start anibel-fetch.service when a request is queued";
     wantedBy = ["paths.target"];
     pathConfig.PathExistsGlob = "${staging}/queue/*.json";
   };
 
   systemd.services.anibel-fetch = {
     description = "anibel fetch: download + remux queued anibel.net titles into ${staging}";
+    # Also run once per boot/switch: with an empty queue it exits 0 at once, which clears a failed state
+    # (a failed unit makes every switch report status 4) and picks up anything left in the queue.
+    wantedBy = ["multi-user.target"];
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${anibel}/bin/anibel work";
