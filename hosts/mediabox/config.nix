@@ -20,6 +20,7 @@
     ./deploy.nix
     ./deploy-bot.nix
     ./langrepack.nix
+    ./langrepack-web.nix
     ./telegram-requests.nix
     ./herdr.nix
     ./postgres.nix
