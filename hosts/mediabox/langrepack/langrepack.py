@@ -578,7 +578,7 @@ def save(j, state=None, note=""):
         j["state"] = state
     j["updated"] = int(time.time())
     j.setdefault("history", []).append({"t": j["updated"], "state": j["state"], "note": note})
-    os.makedirs(JOBS, exist_ok=True)
+    os.makedirs(os.path.dirname(job_path(j["id"])), exist_ok=True)  # season donors live in jobs/donors/
     tmp = job_path(j["id"]) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(j, f, ensure_ascii=False, indent=2)
@@ -642,6 +642,10 @@ def cmd_status(a):
         d = j.get("donor") or {}
         extra = f" torrent {d.get('torrent')} {d.get('progress', '')}" if d else ""
         print(f"{j['state']:15} {j['id'][:60]:60}{extra}  {j['history'][-1]['note'][:80]}")
+    for j in load_season_donors():
+        d = j.get("donor") or {}
+        extra = f" torrent {d.get('torrent')} {d.get('progress', '')}" if d else ""
+        print(f"{j['state']:15} {j['id'][:60]:60}{extra}  {j['history'][-1]['note'][:80]}")
     return 0
 
 
@@ -655,17 +659,50 @@ def pick_files(files):
     return [max(files, key=lambda f: f["length"])]
 
 
+def norm(x):
+    return " " + re.sub(r"[\W_]+", " ", x.lower()).strip() + " "
+
+
+def pack_fits(title, names, season):
+    """A season-pack candidate: names one of our titles, its season range (if any) holds our season, and it isn't
+    an unfinished season ('Серии: 1-12 из 20', 'E12 of 24'). The file map after the metadata is the real check."""
+    if not any(norm(n) in norm(title) for n in names):
+        return False
+    m = (re.search(r"(?:Сезон[ыа]?|Season)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?", title, re.I)
+         or re.search(r"\b0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?\s*сезон", title, re.I)
+         or re.search(r"\bS(\d{2})(?:\s*-\s*S?(\d{2}))?\b", title))
+    if m:
+        lo = int(m.group(1))
+        hi = int(m.group(2) or lo)
+        if not lo <= season <= hi:
+            return False
+    elif season != 1:
+        return False  # no season in the title: likely the first or a whole-series pack; only trust it for season 1
+    for rx in (r"Серии\s*:?\s*\d+\s*[-–]\s*(\d+)\s*из\s*(\d+)", r"\bE(?:\d+-)?(\d+)(?:\+\d+)?\s*of\s*(\d+)"):
+        m = re.search(rx, title, re.I)
+        if m and int(m.group(1)) < int(m.group(2)):
+            return False
+    return True
+
+
 def next_donor(j):
-    """need_rus: search, take the best untried candidate, add it at a trickle."""
+    """need_rus: search, take the best untried candidate, add it at a trickle. A season donor (jobs/donors/, has
+    'eps') searches by title only and keeps packs that fit its season."""
     res, errs = [], []
-    for t in [j["title"]] + j["alt"]:
-        r, err = arr("prowlarr.search", "--query", f"{t} {j['year'] or ''}".strip(), "--indexer", INDEXERS["donor"])
+    season = "eps" in j
+    names = [j["title"]] + j["alt"]
+    for t in names:
+        q = t if season else f"{t} {j['year'] or ''}".strip()
+        r, err = arr("prowlarr.search", "--query", q, "--indexer", INDEXERS["donor"])
         if err:
             errs.append(err)
             continue
         for c in r:
-            s, flags = score("donor", c, j["year"])
-            if s is not None and "dead" not in flags and "cut" not in flags and c["title"] not in j["tried"]:
+            if season and not pack_fits(c["title"], names, j["season"]):
+                continue
+            s, flags = score("donor", c, None if season else j["year"])
+            if s is not None and "dead" not in flags and "cut" not in flags and c["title"] not in j["tried"] \
+                    and all(c["title"] != x[2]["title"] for x in res):
                 res.append((s, flags, c))
     if not res:
         if errs:
@@ -718,6 +755,8 @@ def find_torrent(d):
 
 
 def drop_donor(j, why):
+    if j.get("donor_key"):  # an episode: the season pack is shared, leave it
+        return save(j, "review", f"{why}; season donor kept for the other episodes")
     t, err = find_torrent(j["donor"])
     if t:
         _, err = arr("transmission.remove", "--id", str(t["id"]))
@@ -743,7 +782,14 @@ def check_download(j):
             return drop_donor(j, "no metadata") if age > NO_META_DAYS else None
         if any(re.search(r"(^|/)(VIDEO_TS|BDMV)/", f["name"]) for f in files):
             return drop_donor(j, "disc image (VIDEO_TS/BDMV): no single file holds the film")
-        want = pick_files(files)
+        if "eps" in j:
+            m, problems = map_season([f["name"] for f in files], j["season"], j["eps"])
+            if problems:
+                return drop_donor(j, "pack doesn't fit the season: " + "; ".join(problems))
+            d["map"] = {str(e): n for e, n in m.items()}
+            want = [f for f in files if f["name"] in m.values()]
+        else:
+            want = pick_files(files)
         idx = {f["index"] for f in want}
         rest = [f["index"] for f in files if f["index"] not in idx]
         args = ["--wanted", ",".join(map(str, sorted(idx)))] + (["--unwanted", ",".join(map(str, rest))] if rest else [])
@@ -757,6 +803,8 @@ def check_download(j):
     d["progress"] = f"{100 - 100 * t['leftUntilDone'] / max(t['sizeWhenDone'], 1):.0f}%"
     if t["leftUntilDone"] == 0:
         d["files"] = [os.path.join(d["downloadDir"], n) for n in d["selected"]]
+        if "eps" in j:
+            return season_ready(j)
         return save(j, "ready", f"donor complete: {len(d['files'])} files")
     if age > STALL_DAYS:
         return drop_donor(j, f"stalled at {d['progress']} after {STALL_DAYS} days")
@@ -781,14 +829,68 @@ def ordered(jobs):
     return sorted(jobs, key=lambda j: (-j.get("priority", 0), j["id"]))
 
 
+def season_key(j):
+    return re.sub(r"E\d+$", "", j["id"])  # Series.S01E005 -> Series.S01
+
+
+def load_season_donors():
+    d = os.path.join(JOBS, "donors")
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for n in sorted(os.listdir(d)):
+        if n.endswith(".json"):
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                out.append(json.load(f))
+    return out
+
+
+def in_flight():
+    """Donor torrents downloading: films one each, a season pack once for all its episodes."""
+    return sum(x["state"] == "donor_download" for x in load_jobs() + load_season_donors())
+
+
+def season_ready(sd):
+    """Season pack complete: every waiting episode it maps gets its own file and goes to ready."""
+    d, key, n = sd["donor"], sd["id"].split("/", 1)[1], 0
+    for j in load_jobs():
+        if j.get("episode") is not None and season_key(j) == key and j["state"] == "need_rus" and str(j["episode"]) in d["map"]:
+            j["donor_key"] = key
+            j.pop("choice", None)
+            j["donor"] = {k: d[k] for k in ("title", "score", "flags", "torrent", "name", "added")}
+            j["donor"]["files"] = [os.path.join(d["downloadDir"], d["map"][str(j["episode"])])]
+            save(j, "ready", f"season donor complete: {os.path.basename(j['donor']['files'][0])}")
+            n += 1
+    return save(sd, "ready", f"donor complete: {n} episodes ready")
+
+
 def step_jobs(ids):
     jobs = ordered(load_jobs(ids))
     for j in jobs:
         if j["state"] == "donor_download":
             check_download(j)
+    for sd in load_season_donors():
+        if sd["state"] == "donor_download":
+            check_download(sd)
     for j in jobs:
-        if j["state"] == "need_rus" and "episode" not in j and sum(x["state"] == "donor_download" for x in load_jobs()) < MAX_IN_FLIGHT:
+        if j["state"] == "need_rus" and "episode" not in j and in_flight() < MAX_IN_FLIGHT:
             next_donor(j)
+    waiting = {}  # season key -> its need_rus episodes, in queue order
+    for j in ordered(load_jobs(ids)):
+        if j["state"] == "need_rus" and j.get("episode") is not None:
+            waiting.setdefault(season_key(j), []).append(j)
+    have = {sd["id"].split("/", 1)[1]: sd for sd in load_season_donors()}
+    for key, eps in waiting.items():
+        sd = have.get(key)
+        if sd and sd["state"] != "need_rus":
+            continue  # downloading, ready (episodes left over wait for review), or review: no donor left
+        if in_flight() >= MAX_IN_FLIGHT:
+            break
+        e0 = eps[0]
+        sd = sd or {"id": f"donors/{key}", "title": e0["title"], "alt": e0.get("alt", []), "year": e0.get("year"),
+                    "season": e0["season"], "tried": [], "donor": None, "created": int(time.time())}
+        sd["eps"] = sorted(j["episode"] for j in eps)
+        next_donor(sd)
 
 
 def cmd_step(a):
@@ -1191,6 +1293,21 @@ def cmd_override(a):
 
 
 def cleanup():
+    jobs = load_jobs()
+    for j in jobs:
+        if j["state"] == "swapped" and j.get("donor_key"):
+            save(j, "done", "repacked; the season donor stays until every episode is done")
+    for sd in load_season_donors():
+        key = sd["id"].split("/", 1)[1]
+        eps = [j for j in load_jobs() if j.get("donor_key") == key]
+        if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps):
+            t, err = find_torrent(sd["donor"])
+            if t and not err:
+                _, err = arr("transmission.remove", "--id", str(t["id"]))
+            if err:
+                print(f"{sd['id']}: season donor not removed, retry next tick: {err}", file=sys.stderr)
+            else:
+                save(sd, "done", f"season done ({len(eps)} episodes); donor torrent removed" if t else "season done; torrent already gone")
     for j in load_jobs():
         if j["state"] != "swapped":
             continue
