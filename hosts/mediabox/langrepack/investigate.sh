@@ -1,4 +1,4 @@
-# langrepack-investigate <job id> [note]: start a fresh Claude agent (auto mode) that investigates one langrepack
+# langrepack-investigate <job id> [note] | --pending: start a fresh Claude agent (auto mode) that investigates one langrepack
 # job, in a tab of the Herdr space "investigations" on mediabox (label herdr.space; the tab appears in any Herdr
 # app connected to mediabox, laptop or phone, and the agent runs with the laptop off). One at a time. Runs as eugene.
 export LC_ALL=C.UTF-8 # ${id:0:80} below counts characters like langrepack's Python does
@@ -8,6 +8,13 @@ logs=${LANGREPACK_LOGS:-/srv/media/Transmission/repack/logs}
 space=${LANGREPACK_INVESTIGATE_SPACE:?}
 briefs=$HOME/.cache/herdr/briefs
 
+pending=0
+if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the oldest request from the web page, if any
+  pending=1
+  IFS=$'\t' read -r id note < <(jq -rs '[.[] | select(.investigate_request and (.investigation | not))]
+    | sort_by(.investigate_request.t) | first | select(.) | [.id, .investigate_request.note] | @tsv' "$jobs"/*.json) || exit 0
+  set -- "$id" "$note"
+fi
 id=${1:-}
 note=${2:-}
 if [[ -z $id || $id == */* || ! -f $jobs/$id.json ]]; then
@@ -35,7 +42,7 @@ while IFS=$'\t' read -r mid term started; do
   fg=$(hc get "$term" --json 2>/dev/null | jq -r 'select(.state == "live") | .foreground.argv[0] // ""' || true)
   if [[ $fg == claude ]] && ((now - started < 6 * 3600)); then
     echo "an investigation is already running: $mid in $term; one at a time" >&2
-    exit 3
+    exit $((pending ? 0 : 3)) # a request waits for the next trigger (the agent's --clear is one)
   fi
   mark "$mid" --clear "stale mark cleared by langrepack-investigate (agent in $term gone or done)" >/dev/null ||
     echo "warning: could not clear the stale mark on $mid" >&2

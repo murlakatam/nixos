@@ -1125,12 +1125,20 @@ def cmd_investigating(a):
         return 2
     if a.clear:
         j.pop("investigation", None)
+        j.pop("investigate_request", None)
         save(j, None, f"investigation ended{': ' + a.note if a.note else ''}")
     elif a.terminal:
+        j.pop("investigate_request", None)
         j["investigation"] = {"terminal": a.terminal, "started": int(time.time())}
         save(j, None, f"investigation started in {a.terminal}{': ' + a.note if a.note else ''}")
+    elif a.request:  # the web page asks; eugene's langrepack-investigate --pending (a path unit) starts it
+        if j.get("investigation") or j.get("investigate_request"):
+            print("already investigating or requested", file=sys.stderr)
+            return 2
+        j["investigate_request"] = {"t": int(time.time()), "note": a.note or ""}
+        save(j, None, f"investigation requested{': ' + a.note if a.note else ''}")
     else:
-        print("pass --terminal tN or --clear", file=sys.stderr)
+        print("pass --terminal tN, --request or --clear", file=sys.stderr)
         return 2
     return 0
 
@@ -1468,7 +1476,8 @@ def main():
     iv.add_argument("id")
     iv.add_argument("note", nargs="?", help="what is being looked at, or with --clear the outcome")
     iv.add_argument("--terminal", help="hc terminal of the investigating agent, e.g. t23")
-    iv.add_argument("--clear", action="store_true")
+    iv.add_argument("--clear", action="store_true", help="end the investigation (or cancel a request)")
+    iv.add_argument("--request", action="store_true", help="ask for an investigation (started by langrepack-investigate --pending)")
     iv.set_defaults(fn=cmd_investigating)
     rq = sub.add_parser("requeue", help="a job in review back into the queue after a fix")
     rq.add_argument("id")

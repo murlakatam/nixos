@@ -28,6 +28,7 @@ FLASH = []  # one owner: the result of the last action, shown once on the next p
 
 ORDERED = ("need_rus", "donor_download", "ready", "retag")  # states the queue order matters for
 EXEMPTABLE = ("need_rus", "review", "confirm_lang", "rus_only")  # langrepack exempt allows more; keep it to these
+INVESTIGABLE = ("review", "confirm_lang", "donor_download", "need_rus")  # stuck or failed: an agent can look
 
 # pill colour per state; active work first, then what needs a human, then waiting, then finished
 GROUPS = [
@@ -111,6 +112,8 @@ def card(j, now):
     prio = f'<span class="prio">#{e(str(j["priority"]))}</span>' if j.get("priority") else ""
     if j.get("investigation"):
         prio += f'<span class="pill act">investigating · {e(str(j["investigation"].get("terminal") or ""))}</span>'
+    elif j.get("investigate_request"):
+        prio += '<span class="pill wait">investigation requested</span>'
     rows = [f'<div class="top"><span class="pill {tone}">{e(j["state"].replace("_", " "))}</span>{prio}'
             f'<h2>{e(title)}</h2></div>']
     m = re.match(r"(\d+(?:\.\d+)?)%", str(d.get("progress") or ""))
@@ -145,7 +148,15 @@ def actions(j):
         out += (f'<details class=ex><summary>Exempt…</summary><form method=post class=acts>{hidden}'
                 '<input name=why maxlength=200 placeholder="why (e.g. no Russian dub exists)" required>'
                 '<button name=a value=exempt>Exempt</button></form></details>')
+    if investigable(j):
+        out += (f'<details class=ex><summary>Investigate…</summary><form method=post class=acts>{hidden}'
+                '<input name=why maxlength=200 placeholder="what to look at (optional)">'
+                '<button name=a value=investigate>Start an agent</button></form></details>')
     return out
+
+
+def investigable(j):
+    return j["state"] in INVESTIGABLE and not j.get("investigation") and not j.get("investigate_request")
 
 
 def command(a, job, why):
@@ -164,6 +175,8 @@ def command(a, job, why):
         return ["exempt", "--", job["id"], f"{why} (user, web)"]
     if a == "unexempt" and st == "exempt":
         return ["unexempt", "--", job["id"], "user, web"]
+    if a == "investigate" and investigable(job):  # only recorded here; eugene's path unit starts the agent
+        return ["investigating", "--request", "--", job["id"]] + ([why] if why else [])
     return None
 
 
