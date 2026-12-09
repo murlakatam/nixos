@@ -70,6 +70,9 @@ in {
   };
 
   config = {
+    # user 2026-12-10: no one sleeps in that room any more, so merges run at any hour
+    services.langrepack.window = "always";
+
     environment.systemPackages = [langrepack];
     home-manager.users.eugene.home.file.".claude/skills/langrepack/SKILL.md".source = ./langrepack/SKILL.md;
 

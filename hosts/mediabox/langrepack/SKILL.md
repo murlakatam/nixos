@@ -7,7 +7,7 @@ description: Work the langrepack queue on mediabox (adds Russian/English audio f
 
 The queue is one JSON file per library file in `/srv/media/Transmission/repack/jobs/`. A timer runs
 `langrepack tick` every 15 min as user `langrepack`: it picks and fetches donors, merges ready jobs
-(09:00-20:00 only, one per tick), swaps the result into the library via arr-tools, and cleans up.
+(any hour since 2026-12-10, `window = "always"`; one per tick), swaps the result into the library via arr-tools, and cleans up.
 
 - **Change the queue only through the CLI.** Every writer takes the flock on `jobs/.lock`; never edit,
   move or delete job JSON by hand (the timer would overwrite or lose it). Job files are read-only to you.
@@ -40,7 +40,7 @@ langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a 
                                   # the page answers, eugene's path unit types the answer into the agent's tab
 langrepack-investigate <id> ["note"]  # start an investigation agent in a Herdr tab (space investigations), one at a time;
                                   # requests from the page start by themselves (eugene path unit: --pending)
-langrepack override <hours>       # the room is free: allow merges outside 09:00-20:00 for N hours; 0 cancels
+langrepack override <hours>       # only matters if window is back to daytime: allow merges outside 09:00-20:00 for N hours; 0 cancels
 langrepack search "Title" --year Y [--alt 'Русское'] [--kind base|donor]  # ranked candidates, a human picks
 ```
 
@@ -54,7 +54,7 @@ merge takes. A prefix sets every job whose id starts with it (later: a whole ser
 |---|---|---|
 | `need_rus` | Belarusian audio only, or neither bel nor rus (e.g. English): needs a Russian donor (episodes: one season pack, `donors/<Series.S01>` in status) | timer searches and adds the best untried donor (max 3 downloading) |
 | `donor_download` | donor torrent fetching its audio files | timer; stuck 2 h -> nudged; no files after 1 day or not done after 7 -> next donor |
-| `ready` | donor audio here, waiting for a merge | timer, in the window (or `override`) |
+| `ready` | donor audio here, waiting for a merge | timer (any hour) |
 | `retag` | has bel + rus already, only track order/flags to fix | timer, in the window |
 | `merging` | merge running (a crash/restart resumes it) | timer |
 | `verified` | merged output checked, waiting for the library swap | timer |
