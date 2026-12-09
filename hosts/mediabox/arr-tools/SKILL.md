@@ -57,6 +57,7 @@ arr-tools transmission.add --release <handle>   # into /srv/media/Transmission/r
 arr-tools transmission.files --id N             # poll until files appear (metadata), then:
 arr-tools transmission.select --id N --wanted 2,3 --unwanted 0,1
 arr-tools transmission.unlimit --id N           # now download the wanted files at full speed
+arr-tools transmission.nudge --id N             # stuck (e.g. 99% for hours): stop, start, reannounce
 arr-tools transmission.remove --id N            # when done and seeded: torrent AND its data
 ```
 

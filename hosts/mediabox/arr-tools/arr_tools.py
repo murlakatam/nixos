@@ -557,6 +557,18 @@ def op_transmission_unlimit(tr, args):
     return {"id": t["id"], "downloadLimited": False}
 
 
+def op_transmission_nudge(tr, args):
+    """Stop, start and reannounce a stuck repack/ torrent (what pause/resume by hand fixed for Kiki at 99%)."""
+    t = repack_torrent(tr, args)
+    ids = [t["id"]]
+    tr.rpc("torrent-stop", {"ids": ids})
+    time.sleep(1)
+    tr.rpc("torrent-start", {"ids": ids})
+    tr.rpc("torrent-reannounce", {"ids": ids})
+    log(f"transmission.nudge {t['id']}: stopped, started, reannounced")
+    return {"id": t["id"], "name": t.get("name"), "nudged": True}
+
+
 def library_links(t):
     """Files of the torrent that may still be in the library. /srv/media is one filesystem, so
     link count 1 means no other name (e.g. under Media) points at the data. Unknown = refuse."""
@@ -908,6 +920,7 @@ OPS = {
     "transmission.add": ("donors", op_transmission_add),
     "transmission.select": ("transmission", op_transmission_select),
     "transmission.unlimit": ("transmission", op_transmission_unlimit),
+    "transmission.nudge": ("transmission", op_transmission_nudge),
     "transmission.remove": ("transmission", op_transmission_remove),
     "library.swap": ("library", op_library_swap),
     "library.purge-replaced": ("library", op_library_purge_replaced),
@@ -1048,6 +1061,8 @@ def main():
     s.add_argument("--wanted", type=lambda v: [int(i) for i in v.split(",")], help="e.g. 1,2")
     s.add_argument("--unwanted", type=lambda v: [int(i) for i in v.split(",")], help="e.g. 0")
     s = sub.add_parser("transmission.unlimit", help="lift the download limit of a repack/ torrent")
+    s.add_argument("--id", type=int, required=True)
+    s = sub.add_parser("transmission.nudge", help="stop, start and reannounce a stuck repack/ torrent")
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("transmission.remove", help="remove a torrent AND its data (none of its files may be hardlinked)")
     s.add_argument("--id", type=int, required=True)
