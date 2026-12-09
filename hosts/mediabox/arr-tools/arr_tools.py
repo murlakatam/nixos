@@ -856,6 +856,8 @@ def op_sonarr_add_series(sonarr, args):
             "monitored": True, "seasonFolder": True,
             "addOptions": {"monitor": monitor, "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}}
     s = sonarr.post("series", body)
+    if monitor == "none" and not s.get("monitored"):  # Sonarr unmonitors the series itself for monitor=none
+        s = {**s, **pick(set_series_monitored(sonarr, s["id"], True), "monitored")}
     return series_view(s, {v: k for k, v in profiles.items()})
 
 
@@ -866,13 +868,15 @@ def op_sonarr_episodes(sonarr, args):
             for e in sorted(eps, key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))]
 
 
-def op_sonarr_episodes_monitor(sonarr, args):
-    """Set monitored on the given episodes (S01E02) of one series; refuses ones not in it."""
-    sid = positive_int(args, "series")
-    monitored = {"true": True, "false": False}.get(args.get("monitored"), args.get("monitored"))
-    if not isinstance(monitored, bool):
-        raise OpError("monitored must be true or false")
-    specs = args.get("episodes")
+def bool_arg(args, key):
+    v = {"true": True, "false": False}.get(args.get(key), args.get(key))
+    if not isinstance(v, bool):
+        raise OpError(f"{key} must be true or false")
+    return v
+
+
+def episode_ids(sonarr, sid, specs):
+    """Episode ids for S01E02[E03] specs in one series; refuses any not in it."""
     if not isinstance(specs, list) or not specs:
         raise OpError("give at least one episode (S01E02)")
     by_num = {(e.get("seasonNumber"), e.get("episodeNumber")): e.get("id") for e in sonarr.get("episode", seriesId=sid)}
@@ -889,9 +893,42 @@ def op_sonarr_episodes_monitor(sonarr, args):
                 ids.append(by_num[(season, n)])
     if missing:
         raise OpError(f"not in series {sid}: {', '.join(missing)} (see sonarr.episodes)")
+    return ids
+
+
+def op_sonarr_episodes_monitor(sonarr, args):
+    """Set monitored on the given episodes (S01E02) of one series; refuses ones not in it."""
+    sid = positive_int(args, "series")
+    monitored = bool_arg(args, "monitored")
+    ids = episode_ids(sonarr, sid, args.get("episodes"))
     sonarr.request("episode/monitor", {"episodeIds": ids, "monitored": monitored}, {}, method="PUT")
     log(f"sonarr.episodes.monitor series {sid}: {len(ids)} episode(s) monitored={monitored}")
     return {"series": sid, "episodeIds": ids, "monitored": monitored}
+
+
+def op_sonarr_episodes_search(sonarr, args):
+    """Sonarr EpisodeSearch for the given episodes of one series (its indexers, its profile, it grabs)."""
+    sid = positive_int(args, "series")
+    ids = episode_ids(sonarr, sid, args.get("episodes"))
+    cmd = sonarr.post("command", {"name": "EpisodeSearch", "episodeIds": ids})
+    log(f"sonarr.episodes.search series {sid}: {len(ids)} episode(s), command {cmd.get('id')}")
+    return {"series": sid, "episodeIds": ids, "command": pick(cmd, "id", "name", "status")}
+
+
+def set_series_monitored(sonarr, sid, monitored):
+    """PUT the series back as Sonarr returned it, only `monitored` changed (seasons and episodes untouched)."""
+    s = sonarr.get(f"series/{sid}")
+    s["monitored"] = monitored
+    return sonarr.request(f"series/{sid}", s, {}, method="PUT")
+
+
+def op_sonarr_series_monitor(sonarr, args):
+    """Series-level monitored flag. Sonarr's automatic searches skip unmonitored series."""
+    sid = positive_int(args, "series")
+    monitored = bool_arg(args, "monitored")
+    s = set_series_monitored(sonarr, sid, monitored)
+    log(f"sonarr.series.monitor series {sid}: monitored={monitored}")
+    return pick(s, "id", "title", "monitored")
 
 
 def op_sonarr_queue(sonarr, args):
@@ -1139,6 +1176,8 @@ OPS = {
     "sonarr.add-series": ("sonarr", op_sonarr_add_series),
     "sonarr.episodes": ("sonarr", op_sonarr_episodes),
     "sonarr.episodes.monitor": ("sonarr", op_sonarr_episodes_monitor),
+    "sonarr.episodes.search": ("sonarr", op_sonarr_episodes_search),
+    "sonarr.series.monitor": ("sonarr", op_sonarr_series_monitor),
     "sonarr.queue": ("sonarr", op_sonarr_queue),
     "sonarr.manual-import.scan": ("sonarr", op_sonarr_manual_import_scan),
     "sonarr.manual-import": ("sonarr", op_sonarr_manual_import),
@@ -1309,6 +1348,12 @@ def main():
     s = sub.add_parser("sonarr.episodes.monitor", help="monitor or unmonitor given episodes of one series")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--episode", dest="episodes", action="append", required=True, help="S01E02[E03] (repeatable)")
+    s.add_argument("--monitored", required=True, choices=["true", "false"])
+    s = sub.add_parser("sonarr.episodes.search", help="Sonarr searches and grabs the given episodes (command id)")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--episode", dest="episodes", action="append", required=True, help="S01E02[E03] (repeatable)")
+    s = sub.add_parser("sonarr.series.monitor", help="series-level monitored flag (episodes untouched)")
+    s.add_argument("--series", type=int, required=True)
     s.add_argument("--monitored", required=True, choices=["true", "false"])
     sub.add_parser("sonarr.queue", help="Sonarr download queue")
     s = sub.add_parser("sonarr.manual-import.scan", help="what Sonarr would import from a download folder")
