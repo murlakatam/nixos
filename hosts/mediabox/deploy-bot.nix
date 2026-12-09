@@ -1,7 +1,9 @@
 # mediabox-deploy-bot: Telegram approval for mediabox-deploy@<sha> (./deploy.nix).
-# Agents (uid gate: eugene) run `mediabox-deploy-bot request` (no arguments: always origin/main's
-# head) or `... status`, over /run/mediabox-deploy-bot/sock. The bot DMs the owner the commit,
-# log and diffstat since the running generation, with one-shot Approve/Deny buttons (15 min).
+# Agents (uid gate: eugene) run `mediabox-deploy-bot request --summary TEXT` (always origin/main's
+# head) or `... status [SHA]`, over /run/mediabox-deploy-bot/sock. The bot DMs the owner the commit,
+# the agent's summary and a compare link, with one-shot Approve/Deny buttons (15 min), then each
+# state change (approved, deployed, failed + rollback, denied, expired, superseded). The client
+# (as the agent's user) starts a detached `watch` that hc-sends those changes to $HC_TERMINAL_ID.
 # Approve: the bot user starts mediabox-deploy@<sha>.service, the only unit polkit lets it start.
 # Own bot (BotFather), token in sops deploy-bot-token. The owner must /start the bot once.
 # Audit: journalctl -u mediabox-deploy-bot, /var/log/mediabox-deploy/deploy.log.
