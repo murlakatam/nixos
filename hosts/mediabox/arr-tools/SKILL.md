@@ -93,7 +93,10 @@ arr-tools sonarr.series --tvdb <tvdbId> | --title "little disasters"  # already 
 arr-tools sonarr.lookup --term "Little Disasters"   # TVDB via Sonarr: title, year, tvdbId, seasons, inSonarr
 arr-tools sonarr.add-series --tvdb <tvdbId> --profile "HD - 720p/1080p" --root "/srv/media/Media/TV Shows/Regular"
                                        # monitored, season folders, NO search; a wrong profile/root lists the valid ones
-arr-tools sonarr.episodes --series 12  # id, seasonNumber, episodeNumber, title, hasFile
+                                       # --monitor none: series monitored, no episodes (RSS grabs nothing); default all
+arr-tools sonarr.episodes --series 12  # id, seasonNumber, episodeNumber, title, hasFile, monitored
+arr-tools sonarr.episodes.monitor --series 12 --episode S01E01 --episode S01E02E03 --monitored true|false
+                                       # only those episodes; refuses any not in that series
 arr-tools sonarr.queue
 arr-tools sonarr.queue.remove --id 123 [--id ...]   # same as radarr.queue.remove
 arr-tools sonarr.manual-import.scan --folder "/srv/media/Transmission/complete/tv-sonarr/<torrent dir>"

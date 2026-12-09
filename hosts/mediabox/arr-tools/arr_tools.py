@@ -834,8 +834,12 @@ def op_sonarr_lookup(sonarr, args):
 
 def op_sonarr_add_series(sonarr, args):
     """Add by TVDB id with an existing quality profile and root folder; monitored, season
-    folders, no search (files come from manual import or the user's own grab)."""
+    folders, no search (files come from manual import or the user's own grab).
+    monitor="none" monitors the series but no episodes (pick them with sonarr.episodes.monitor)."""
     tvdb = positive_int(args, "tvdb")
+    monitor = args.get("monitor", "all")
+    if monitor not in ("all", "none"):
+        raise OpError("monitor must be all or none")
     profiles = {str(p.get("name")): p.get("id") for p in sonarr.get("qualityprofile")}
     roots = [str(r.get("path", "")).rstrip("/") for r in sonarr.get("rootfolder")]
     profile, root = args.get("profile"), args.get("root")
@@ -850,7 +854,7 @@ def op_sonarr_add_series(sonarr, args):
         raise OpError(f"tvdb {tvdb} not found by Sonarr's lookup")
     body = {**found[0], "qualityProfileId": profiles[profile], "rootFolderPath": root.rstrip("/"),
             "monitored": True, "seasonFolder": True,
-            "addOptions": {"monitor": "all", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}}
+            "addOptions": {"monitor": monitor, "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}}
     s = sonarr.post("series", body)
     return series_view(s, {v: k for k, v in profiles.items()})
 
@@ -860,6 +864,34 @@ def op_sonarr_episodes(sonarr, args):
     eps = sonarr.get("episode", seriesId=sid)
     return [pick(e, "id", "seasonNumber", "episodeNumber", "title", "airDate", "hasFile", "monitored", "episodeFileId")
             for e in sorted(eps, key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))]
+
+
+def op_sonarr_episodes_monitor(sonarr, args):
+    """Set monitored on the given episodes (S01E02) of one series; refuses ones not in it."""
+    sid = positive_int(args, "series")
+    monitored = {"true": True, "false": False}.get(args.get("monitored"), args.get("monitored"))
+    if not isinstance(monitored, bool):
+        raise OpError("monitored must be true or false")
+    specs = args.get("episodes")
+    if not isinstance(specs, list) or not specs:
+        raise OpError("give at least one episode (S01E02)")
+    by_num = {(e.get("seasonNumber"), e.get("episodeNumber")): e.get("id") for e in sonarr.get("episode", seriesId=sid)}
+    ids, missing = [], []
+    for spec in specs:
+        m = EPISODE_SPEC.fullmatch(spec) if isinstance(spec, str) else None
+        if not m:
+            raise OpError(f"bad episode {spec!r}: use S01E02[E03...]")
+        season = int(m.group(1))
+        for n in (int(n) for n in m.group(2).upper().split("E")[1:]):
+            if (season, n) not in by_num:
+                missing.append(f"S{season:02d}E{n:02d}")
+            elif by_num[(season, n)] not in ids:
+                ids.append(by_num[(season, n)])
+    if missing:
+        raise OpError(f"not in series {sid}: {', '.join(missing)} (see sonarr.episodes)")
+    sonarr.request("episode/monitor", {"episodeIds": ids, "monitored": monitored}, {}, method="PUT")
+    log(f"sonarr.episodes.monitor series {sid}: {len(ids)} episode(s) monitored={monitored}")
+    return {"series": sid, "episodeIds": ids, "monitored": monitored}
 
 
 def op_sonarr_queue(sonarr, args):
@@ -1106,6 +1138,7 @@ OPS = {
     "sonarr.lookup": ("sonarr", op_sonarr_lookup),
     "sonarr.add-series": ("sonarr", op_sonarr_add_series),
     "sonarr.episodes": ("sonarr", op_sonarr_episodes),
+    "sonarr.episodes.monitor": ("sonarr", op_sonarr_episodes_monitor),
     "sonarr.queue": ("sonarr", op_sonarr_queue),
     "sonarr.manual-import.scan": ("sonarr", op_sonarr_manual_import_scan),
     "sonarr.manual-import": ("sonarr", op_sonarr_manual_import),
@@ -1270,8 +1303,13 @@ def main():
     s.add_argument("--tvdb", type=int, required=True)
     s.add_argument("--profile", required=True, help="quality profile name (an error lists them)")
     s.add_argument("--root", required=True, help="Sonarr root folder (an error lists them)")
+    s.add_argument("--monitor", choices=["all", "none"], help="episodes to monitor (default all); none = pick later")
     s = sub.add_parser("sonarr.episodes", help="episodes of one series: id, season/number, hasFile")
     s.add_argument("--series", type=int, required=True)
+    s = sub.add_parser("sonarr.episodes.monitor", help="monitor or unmonitor given episodes of one series")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--episode", dest="episodes", action="append", required=True, help="S01E02[E03] (repeatable)")
+    s.add_argument("--monitored", required=True, choices=["true", "false"])
     sub.add_parser("sonarr.queue", help="Sonarr download queue")
     s = sub.add_parser("sonarr.manual-import.scan", help="what Sonarr would import from a download folder")
     s.add_argument("--folder", required=True, help="under /srv/media/Transmission/{complete,repack}")
