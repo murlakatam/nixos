@@ -134,7 +134,8 @@
     };
   };
   baravikScore = 1000; # beats HEVC (+100): a Belarusian release wins within the same quality group
-  # anibel.net releases (Belarusian dub; anibel-newznab names them "...-anibel"): same rank as Baravik.
+  # anibel.net releases (Belarusian dub; anibel-newznab names them "...-anibel"): below Baravik (1000), above
+  # everything else incl. HEVC (+100), so Baravik > anibel > RuTracker within a quality group.
   anibelFormat = {
     Anibel = {
       includeCustomFormatWhenRenaming = false;
@@ -149,7 +150,7 @@
       ];
     };
   };
-  anibelScore = 1000;
+  anibelScore = 500;
   # All six quality profiles, declared in full through qualityProfilePatch (fork): matched by NAME and
   # PUT to the existing id, so ids stay stable (movies/series reference qualityProfileId, Searcharr the
   # name) and nothing is ever deleted. The plain `qualityProfile` key is NOT used: it runs the profilarr

@@ -81,7 +81,7 @@ changed or the site is down). On 3, report the message to the user; don't work a
 (declared in declarr.nix), pushed to Sonarr. One release per dubbed episode, e.g.
 `Fallout.S02E01.1080p.WEB-DL.AAC.H.264-anibel` (season from the title: "2 season", "3rd Season"; else 1;
 size estimated from the stream bitrate). Series only. App profile `anibel`: automatic and interactive search,
-no RSS. Custom format `Anibel` (+1000 in the family profile, like Baravik) makes Sonarr prefer it: monitoring a
+no RSS. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
 missing episode that anibel has dubbed gets it from anibel. Profiles never upgrade, so existing files stay.
 
 A grab goes to Sonarr's download client `anibel` (Usenet Blackhole): Sonarr writes the .nzb into
