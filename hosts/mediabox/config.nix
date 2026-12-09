@@ -22,6 +22,7 @@
     ./langrepack.nix
     ./langrepack-web.nix
     ./langrepack-investigate.nix
+    ./anibel.nix
     ./telegram-requests.nix
     ./herdr.nix
     ./postgres.nix
