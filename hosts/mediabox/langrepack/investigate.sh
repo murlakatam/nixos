@@ -61,8 +61,7 @@ You are a one-off investigation agent on mediabox, started by langrepack-investi
 Find out why this job is stuck or failed, and leave it either fixed and requeued, or with a clear question.
 
 ## Context
-- Load the \`langrepack\` skill first (CLI, states, rules). Job file (read-only): $job
-  \`langrepack status --json | jq '.[] | select(.id == "$id")'\`
+- Load the \`langrepack\` skill first (CLI, states, rules). Job file (read it, never edit it): $job
 - Its merge logs (job.log, report.json), oldest first:
 EOF
   if ((${#dirs[@]})); then printf -- '  - %s\n' "${dirs[@]}"; else echo "  - none"; fi
@@ -89,8 +88,12 @@ Then clear the card's mark: \`langrepack investigating $id --clear "<one-line ou
 EOF
 } >"$brief"
 
+# Its own folder: Claude never remembers folder trust for $HOME, so a run there stops at the trust prompt. The
+# user accepts it once for this folder (in the tab, e.g. on the phone); later runs start straight away.
+work=$HOME/langrepack-investigations
+mkdir -p "$work"
 # shellcheck disable=SC2016 # $1/$2 are for the inner zsh
-addr=$(hc run --bg --json --no-parent --keep --name "$name" --cwd "$HOME" --label "herdr.space=$space" -- \
+addr=$(hc run --bg --json --no-parent --keep --name "$name" --cwd "$work" --label "herdr.space=$space" -- \
   zsh -lic 'claude --permission-mode auto --name "$1" "Read $2 and do it."; exec zsh -li' zsh "$name" "$brief" |
   jq -r .address)
 if [[ -z $addr || $addr == null ]]; then
@@ -98,6 +101,22 @@ if [[ -z $addr || $addr == null ]]; then
   exit 1
 fi
 
+rename_tab() { # best effort: the app names a labelled terminal's tab by number; only the app can rename it
+  local me tab
+  me=$(hostname)
+  hc machine ls --json | jq -e '.machines[] | select(.name == "proartp16" and .state == "connected")' >/dev/null || return 0
+  for _ in $(seq 10); do # the app adds the tab when it sees the terminal: a few seconds
+    tab=$(timeout 20 hc exec --on proartp16 'herdr-app ls' 2>/dev/null |
+      jq -r --arg t "$me/$addr" 'first(.spaces[].tabs[] | select(any(.terminals[]; .terminal == $t)) | .id) // empty' || true)
+    if [[ -n $tab ]]; then
+      timeout 20 hc exec --on proartp16 "herdr-app do tab.rename --id $tab --name $name" >/dev/null 2>&1 || true
+      return 0
+    fi
+    sleep 3
+  done
+}
+
+rename_tab
 if mark "$id" --terminal "$addr" "$note"; then
   echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
   exit 0
