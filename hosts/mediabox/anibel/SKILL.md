@@ -51,5 +51,26 @@ anibel rm <folder>                                # delete a folder under stagin
   duration within 5 s of anibel's).
 - It stops if the media disk has under 30 GiB free.
 
+## Add to Plex (fetch + import via arr-tools)
+
+```sh
+arr-tools sonarr.lookup --term "Bleach"            # tvdbId; ask the user: Kids or Regular?
+anibel add Bleach --root Kids --tvdb 74796 --episodes 1-4 [--season 1] [--offset 0]
+anibel add <film-slug> --tmdb 12345                # film: must already be in Radarr
+```
+
+Series: if not in Sonarr yet, it is added under `--root` with no episode monitored (nothing gets grabbed
+for the episodes anibel lacks). anibel episode N -> Sonarr S`<season>`E`<N+offset>` (one anibel slug is
+one season: Fallout-2-season is `--season 2`). Then: fetch, import by hardlink (Sonarr names and files
+it), monitor just the imported episodes, Plex scan, `langrepack enqueue-series` (the file is
+Belarusian; langrepack looks for a Russian donor).
+
+- Never replaces a library file: episodes (or a film) that already have one are skipped and listed.
+  Adding bel to those is langrepack's job (`anibel fetch --audio-only` as donor), not `add`'s.
+- Kids vs Regular: always the user's call, per title. Don't add media the user didn't ask for.
+- Films not in Radarr: adding movies isn't an arr-tools op; ask the user.
+- Rerun the same `add` to resume: fetched files are reused, imported episodes are skipped.
+- The staged copy is a second hardlink: `anibel rm <slug>` afterwards frees no space, just tidies.
+
 Exit codes: 0 ok, 1 not found / bad input, 3 anibel answered in an unexpected shape (the undocumented API
 changed or the site is down). On 3, report the message to the user; don't work around it with curl.

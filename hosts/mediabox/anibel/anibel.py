@@ -727,6 +727,167 @@ def work():
     return 0
 
 
+# ---- add: fetch, then import into Sonarr/Radarr via arr-tools (as the caller) ----
+#
+# Never replaces a library file: Sonarr/Radarr's ManualImport would overwrite an existing episode/movie
+# file, so episodes that already have one are refused (adding bel to those is langrepack's job).
+
+ARR_TOOLS = os.environ.get("ANIBEL_ARR_TOOLS", "arr-tools")
+LANGREPACK = os.environ.get("ANIBEL_LANGREPACK", "langrepack")
+SERIES_ROOTS = {"Kids": "/srv/media/Media/TV Shows/Kids", "Regular": "/srv/media/Media/TV Shows/Regular"}
+DEFAULT_PROFILE = "HD - 720p/1080p"
+IMPORT_WAIT = 600
+
+
+class AddError(Exception):
+    pass
+
+
+def arr(op, *args):
+    r = subprocess.run([ARR_TOOLS, op, *map(str, args)], capture_output=True, text=True, timeout=300)
+    try:
+        reply = json.loads(r.stdout)
+    except ValueError:
+        raise AddError(f"arr-tools {op}: no JSON reply (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}") from None
+    if not reply.get("ok"):
+        raise AddError(f"arr-tools {op}: {reply.get('error')}")
+    return reply["result"]
+
+
+def wait_command(app, cid):
+    t0 = time.time()
+    while time.time() - t0 < IMPORT_WAIT:
+        c = arr(f"{app}.command", "--id", cid)
+        if c.get("status") in ("completed", "failed", "aborted", "cancelled"):
+            if c["status"] != "completed":
+                raise AddError(f"{app} import {c['status']}: {c.get('message')}")
+            return c
+        time.sleep(5)
+    raise AddError(f"{app} import command {cid} not done after {IMPORT_WAIT} s; check `arr-tools {app}.command --id {cid}`")
+
+
+def fetch_files(slug, episodes, say):
+    """Fetch through the worker (fetch's own idempotency skips what is already staged); -> staged paths."""
+    rid = enqueue(slug, episodes, False, None)
+    say(f"fetch: queued {rid}")
+    st = follow(rid)
+    if st["state"] != "done":
+        raise AddError(f"fetch {rid} failed (see above); nothing imported. Rerun `anibel add` to resume")
+    return st["files"]
+
+
+def scanned(app, folder, files):
+    """Sonarr/Radarr's own scan of the staging folder must list each file (arr-tools imports only those)."""
+    found = {os.path.normpath(c["path"]): c for c in arr(f"{app}.manual-import.scan", "--folder", folder)}
+    missing = [f for f in files if os.path.normpath(f) not in found]
+    if missing:
+        raise AddError(f"{app} doesn't list these in its scan of {folder}: {missing}")
+    return found
+
+
+def add_series(slug, meta, args, say):
+    if not args.tvdb:
+        raise AddError("a series needs --tvdb (find it: arr-tools sonarr.lookup --term '<title>')")
+    if args.root not in SERIES_ROOTS:
+        raise AddError(f"--root must be one of {list(SERIES_ROOTS)}")
+    dubbed = [e["episode"] for e in meta["episodes"] if e["dub"]]
+    if not dubbed:
+        raise AddError("no dubbed episodes in the selection")
+    if any(n != int(n) for n in dubbed):
+        raise AddError(f"fractional episodes {[n for n in dubbed if n != int(n)]}: pick --episodes without them")
+    target = {n: (args.season, int(n) + args.offset) for n in dubbed}  # anibel ep -> Sonarr (season, episode)
+
+    series = arr("sonarr.series", "--tvdb", args.tvdb)
+    if not series:
+        say(f"sonarr: adding tvdb {args.tvdb} under {SERIES_ROOTS[args.root]}, profile {args.profile}, no episode monitored")
+        arr("sonarr.add-series", "--tvdb", args.tvdb, "--profile", args.profile, "--root", SERIES_ROOTS[args.root], "--monitor", "none")
+        series = arr("sonarr.series", "--tvdb", args.tvdb)
+        if not series:
+            raise AddError(f"sonarr: tvdb {args.tvdb} still not there after add-series")
+    s = series[0]
+    sid, spath = s["id"], s["path"]
+    if not spath.startswith(SERIES_ROOTS[args.root] + "/"):
+        say(f"note: {s.get('title')} is already in Sonarr at {spath} (not under {args.root}); leaving it there")
+
+    eps = {(e["seasonNumber"], e["episodeNumber"]): e for e in arr("sonarr.episodes", "--series", sid)}
+    unknown = [f"S{t[0]:02d}E{t[1]:02d}" for t in target.values() if t not in eps]
+    if unknown:
+        raise AddError(f"sonarr has no {', '.join(unknown)} in {s.get('title')}: check --season/--offset (arr-tools sonarr.episodes --series {sid})")
+    have = [n for n, t in target.items() if eps[t].get("hasFile")]
+    if have:
+        codes = ", ".join(f"S{target[n][0]:02d}E{target[n][1]:02d}" for n in have)
+        say(f"already in the library, not replaced (adding bel to those is langrepack's job): {codes}")
+    todo = [n for n in dubbed if n not in have]
+    if not todo:
+        return
+    files = fetch_files(slug, ",".join(str(int(n)) for n in todo), say)
+    by_ep = {}
+    for f in files:
+        m = re.search(r" - (\d+)\.mkv$", f)
+        if m and float(m.group(1)) in todo:
+            by_ep[float(m.group(1))] = f
+    if len(by_ep) != len(todo):
+        raise AddError(f"staged files don't cover episodes {sorted(set(todo) - set(by_ep))}: {files}")
+    folder = os.path.dirname(next(iter(by_ep.values())))
+    scanned("sonarr", folder, list(by_ep.values()))
+    specs = [f"{by_ep[n]}=S{target[n][0]:02d}E{target[n][1]:02d}" for n in sorted(by_ep)]
+    say(f"sonarr: importing {len(specs)} file(s) into {s.get('title')} (hardlinks)")
+    cmd = arr("sonarr.manual-import", "--series", sid, "--folder", folder, *sum((["--file", x] for x in specs), []))
+    wait_command("sonarr", cmd["id"])
+    after = {(e["seasonNumber"], e["episodeNumber"]): e for e in arr("sonarr.episodes", "--series", sid)}
+    bad = [f"S{target[n][0]:02d}E{target[n][1]:02d}" for n in by_ep if not after[target[n]].get("hasFile")]
+    if bad:
+        raise AddError(f"sonarr import finished but {bad} still have no file: check `arr-tools sonarr.queue` / the Sonarr UI")
+    codes = [f"S{target[n][0]:02d}E{target[n][1]:02d}" for n in sorted(by_ep)]
+    arr("sonarr.episodes.monitor", "--series", sid, *sum((["--episode", c] for c in codes), []), "--monitored", "true")
+    say(f"sonarr: imported and monitored {', '.join(codes)}")
+    arr("plex.scan", "--path", spath)
+    say(f"plex: scanning {spath}")
+    langrepack(["enqueue-series", spath], say)
+
+
+def add_film(slug, meta, args, say):
+    if not args.tmdb:
+        raise AddError("a film needs --tmdb")
+    movies = arr("radarr.movie", "--tmdb", args.tmdb)
+    if not movies:
+        raise AddError(f"tmdb {args.tmdb} isn't in Radarr, and adding movies isn't an arr-tools op yet: ask the user")
+    mv = movies[0]
+    if mv.get("hasFile"):
+        raise AddError(f"{mv.get('title')} already has a library file: not replaced (adding bel to it is langrepack's job)")
+    if not meta["episodes"] or not meta["episodes"][0]["dub"]:
+        raise AddError("anibel has no Belarusian dub of this film")
+    files = fetch_files(slug, None, say)
+    folder = os.path.dirname(files[0])
+    scanned("radarr", folder, files[:1])
+    say(f"radarr: importing into {mv.get('title')} ({mv.get('year')}) (hardlink)")
+    cmd = arr("radarr.manual-import", "--movie", mv["id"], "--folder", folder, "--file", files[0])
+    wait_command("radarr", cmd["id"])
+    mv = arr("radarr.movie", "--id", mv["id"])[0]
+    mf = mv.get("movieFile") or {}
+    if not mv.get("hasFile") or not mf.get("relativePath"):
+        raise AddError("radarr import finished but the movie still has no file: check the Radarr UI")
+    arr("plex.scan", "--path", mv["path"])
+    say(f"plex: scanning {mv['path']}")
+    langrepack(["enqueue", os.path.join(mv["path"], mf["relativePath"])], say)
+
+
+def langrepack(args, say):
+    r = subprocess.run([LANGREPACK, *args], capture_output=True, text=True, timeout=300)
+    say(f"langrepack {args[0]}: " + ((r.stdout or r.stderr).strip() or f"exit {r.returncode}"))
+    if r.returncode:
+        raise AddError(f"langrepack {args[0]} failed (exit {r.returncode}); the import itself is done")
+
+
+def add(args):
+    def say(text):
+        print(text, flush=True)
+    meta = show(args.slug, parse_episodes(args.episodes))
+    say(f"{meta['title'].get('en') or meta['slug']} [{meta['kind']}]: {sum(e['dub'] for e in meta['episodes'])} dubbed episode(s) selected")
+    (add_film if meta["kind"] == "film" else add_series)(args.slug, meta, args, say)
+    say("done")
+
+
 # ---- output ---------------------------------------------------------------
 
 
@@ -786,6 +947,15 @@ def main(argv=None):
     a.add_argument("id", nargs="?")
     a.add_argument("--limit", type=int, default=10)
     a.add_argument("--json", action="store_true")
+    a = sub.add_parser("add", help="fetch, then import into Sonarr/Radarr (never replaces a library file), Plex scan, langrepack enqueue")
+    a.add_argument("slug")
+    a.add_argument("--episodes", help="e.g. 1-4 (default: all dubbed)")
+    a.add_argument("--root", choices=sorted(SERIES_ROOTS), help="series: Sonarr root if it has to be added (ask the user)")
+    a.add_argument("--tvdb", type=int, help="series: TVDB id (arr-tools sonarr.lookup --term ...)")
+    a.add_argument("--season", type=int, default=1, help="series: Sonarr season of this anibel slug (default 1)")
+    a.add_argument("--offset", type=int, default=0, help="series: Sonarr episode = anibel episode + offset")
+    a.add_argument("--profile", default=DEFAULT_PROFILE, help=f"series: Sonarr profile if it has to be added (default {DEFAULT_PROFILE})")
+    a.add_argument("--tmdb", type=int, help="film: TMDB id (must already be in Radarr)")
     a = sub.add_parser("rm", help="delete a folder under the staging dir (done by the worker, which owns the files)")
     a.add_argument("folder", help=f"folder name under {STAGING}, e.g. a slug")
     sub.add_parser("work", help="(anibel-fetch.service only) run the queued fetch requests")
@@ -802,6 +972,10 @@ def main(argv=None):
             print(f"queued {rid}" + ("; follow: anibel status " + rid if args.no_wait else ""), flush=True)
             if not args.no_wait:
                 return 0 if follow(rid)["state"] == "done" else 1
+        elif args.cmd == "add":
+            if not args.tmdb and not args.root:
+                raise SystemExit("anibel add: series need --root Kids|Regular (ask the user), films --tmdb")
+            add(args)
         elif args.cmd == "rm":
             rid = enqueue(None, None, False, args.folder, op="rm")
             return 0 if follow(rid, quiet=True)["state"] == "done" else 1
@@ -818,6 +992,9 @@ def main(argv=None):
             return work()
         if getattr(args, "json", False):
             print()
+    except AddError as e:
+        print(f"anibel add: {e}", file=sys.stderr)
+        return 1
     except NotFound as e:
         print(f"anibel: {e}", file=sys.stderr)
         return 1

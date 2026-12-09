@@ -3,6 +3,7 @@
 # Step 2: `anibel fetch` (as eugene) only queues a request in repack/anibel/queue/. anibel-fetch.path starts
 # anibel-fetch.service as its own static user `anibel` (group media): it downloads and remuxes (ffmpeg -c copy)
 # into repack/anibel/<slug>/. It parses untrusted media, so: network, but no home, no write outside its staging.
+# Step 3: `anibel add` (as eugene): fetch, then import via arr-tools (never over a library file), Plex scan, langrepack enqueue.
 {pkgs, ...}: let
   ffmpeg = pkgs.ffmpeg-headless;
   src =
