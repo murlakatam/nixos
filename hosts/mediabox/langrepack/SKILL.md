@@ -23,6 +23,8 @@ The queue is one JSON file per library file in `/srv/media/Transmission/repack/j
 langrepack status                 # one line per job: state, id, donor torrent + progress, last note
 langrepack status --json          # everything (history, donor, priority, ...); pipe through jq
 langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y --alt 'Русское'] [--lang bel]
+langrepack enqueue-series "/srv/media/Media/TV Shows/Kids/X (2012)" [--lang bel [--force-lang]]   # one job per episode; episodes wait in need_rus for season donors (slice 5c)
+langrepack map "X" 1 --torrent N | --files list.txt   # dry run: which season-pack file serves which episode
 langrepack priority <id|prefix>   # put it next: above every other job
 langrepack priority <id|prefix> N # explicit priority (higher first); 0 clears it
 langrepack exempt <id> "why"      # exceptions list: never searched or merged (e.g. no Russian dub exists)

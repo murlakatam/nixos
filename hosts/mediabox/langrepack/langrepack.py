@@ -305,11 +305,12 @@ def order_args(tracks):
     return aud, [f"{fno}:{st['index']}" for fno, st, _ in aud]
 
 
-def apply_lang(p, lang):
-    """Untagged (und/none) audio tracks get `lang` (user-confirmed, e.g. from a Belarusian file name); mux writes it."""
+def apply_lang(p, lang, force=False):
+    """Untagged (und/none) audio tracks get `lang` (user-confirmed, e.g. from a Belarusian file name); mux writes it.
+    force: the user says the file's only audio track is `lang` whatever its tag says (enqueue-series checks one track)."""
     if lang:
         for st in audio(p):
-            if st["language"] in (None, "und"):
+            if st["language"] in (None, "und") or (force and st["language"] != lang):
                 st["language"], st["lang_set"] = lang, True
     return p
 
@@ -396,7 +397,7 @@ def cmd_merge(a):
 
 
 def merge(a, report):
-    bp, dp = apply_lang(probe(a.base), getattr(a, "base_lang", None)), probe(a.donor)
+    bp, dp = apply_lang(probe(a.base), getattr(a, "base_lang", None), getattr(a, "base_lang_force", False)), probe(a.donor)
     report["probe"] = {"base": bp, "donor": dp}
     for name, p in (("base", bp), ("donor", dp)):
         log(f"{name}: {p['duration']:.1f}s, audio " + ", ".join(
@@ -786,7 +787,7 @@ def step_jobs(ids):
         if j["state"] == "donor_download":
             check_download(j)
     for j in jobs:
-        if j["state"] == "need_rus" and sum(x["state"] == "donor_download" for x in load_jobs()) < MAX_IN_FLIGHT:
+        if j["state"] == "need_rus" and "episode" not in j and sum(x["state"] == "donor_download" for x in load_jobs()) < MAX_IN_FLIGHT:
             next_donor(j)
 
 
@@ -859,7 +860,7 @@ def work_one(j):
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(j["path"]))[0] + ".mkv")
     if j["state"] == "retag":
-        p = apply_lang(probe(j["path"]), j.get("lang"))
+        p = apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False))
         if not needs_retag(p) and not any(s.get("lang_set") for s in audio(p)):
             return save(j, "done", "order and flags already right")
         retag(p, out)
@@ -882,7 +883,8 @@ def work_one(j):
             return save(j, "review", f"rewrap of {os.path.basename(pick[0])} failed (mkvmerge exit {w.returncode})")
     a = argparse.Namespace(base=j["path"], donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
                            donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
-                           window=60, dry_run=False, base_lang=j.get("lang"))
+                           window=30 if "episode" in j else 60, dry_run=False, base_lang=j.get("lang"),
+                           base_lang_force=j.get("lang_force", False))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
@@ -1036,6 +1038,121 @@ def cmd_requeue(a):
             return 2
         save(j, "retag", f"requeued: {a.why}")
     return 0
+
+
+# --- series (slice 5b): one job per episode; season-pack donors come in 5c, so episode jobs wait in need_rus.
+
+VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
+NOISE = re.compile(r"\[[^\]]*\]|\((?:19|20)\d\d\)|\b(?:19|20)\d\d\b|\b\d{3,4}[pi]\b|\b[xh]\.?26[45]\b|\bHEVC\b|"
+                   r"\b(?:AAC|AC3|DTS|DDP?)\d?(?:\.\d)?\b|\b\d\.\d\b|\b(?:10|8)bit\b", re.I)
+
+
+def parse_episode(name):
+    """(season or None, episode) from a file name, or (None, None). SxxEyy, Sxx_Eyy, SxxYY, NxNN, N-NN, then a leading
+    or ' - NN' number (season from the folder or the pack). Resolution, years, codecs and [tags] are ignored."""
+    stem = os.path.splitext(os.path.basename(name))[0]
+    for rx in (r"[Ss](\d{1,2})[ ._-]?[Ee](\d{1,3})(?!\d)", r"\b(\d{1,2})x(\d{2,3})\b", r"\bS(\d{2})(\d{2})\b"):
+        m = re.search(rx, stem)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    clean = NOISE.sub(" ", stem)
+    m = re.match(r"\s*(\d{1,2})-(\d{2})\b", clean)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = re.match(r"\s*(\d{1,3})(?!\d)", clean) or re.search(r"(?:\s-\s|[Ee]p?\.?\s?|_)(\d{1,3})(?!\d)", clean)
+    return (None, int(m.group(1))) if m else (None, None)
+
+
+def folder_season(path):
+    m = re.search(r"(?:Season|Сезон|Сэзон|S)[ ._]?(\d{1,2})\b", os.path.basename(os.path.dirname(path)), re.I)
+    return int(m.group(1)) if m else None
+
+
+def map_season(files, season, episodes):
+    """Season-pack file names -> {episode: file} for one season. (mapping, problems); usable only without problems."""
+    got, dup, problems = {}, set(), []
+    aud = [f for f in files if f.lower().endswith(AUDIO_EXT) and not re.search(r"\b(UA|UKR)\b|укр", f, re.I)]
+    for f in aud or files:  # a pack with separate audio: map those (as pick_files does for films)
+        if not f.lower().endswith(AUDIO_EXT + VIDEO_EXT) or re.search(r"(^|/)sample", f, re.I):
+            continue
+        s_, e = parse_episode(f)
+        if e is None or (s_ is not None and s_ != season):
+            continue
+        if e in got:
+            dup.add(e)
+        got[e] = f
+    for e in sorted(dup):
+        problems.append(f"E{e:02d}: several files")
+    missing = [e for e in episodes if e not in got]
+    if missing:
+        problems.append("missing " + ",".join(f"E{e:02d}" for e in missing))
+    return {e: got[e] for e in episodes if e in got and e not in dup}, problems
+
+
+def cmd_enqueue_series(a):
+    root = os.path.realpath(a.dir)
+    title, year = guess_title(os.path.join(root, "x"))
+    title, year = a.title or title or os.path.basename(root), a.year or year
+    slug = re.sub(r"[^\w.-]+", "_", title)[:60]
+    eps, skipped = {}, []
+    for dp, _, fs in os.walk(root):
+        for f in sorted(fs):
+            path = os.path.join(dp, f)
+            if not f.lower().endswith(VIDEO_EXT):
+                continue
+            s_, e = parse_episode(f)
+            s_ = s_ or folder_season(path) or 1
+            if e is None:
+                skipped.append(f"{os.path.relpath(path, root)}: no episode number")
+            elif (s_, e) in eps:
+                skipped.append(f"{os.path.relpath(path, root)}: S{s_:02d}E{e:02d} again (kept {os.path.basename(eps[(s_, e)])})")
+            else:
+                eps[(s_, e)] = path
+    made = {}
+    for (s_, e), path in sorted(eps.items()):
+        jid = f"{slug}.S{s_:02d}E{e:03d}"
+        if os.path.exists(job_path(jid)):
+            skipped.append(f"{jid}: job exists")
+            continue
+        p = probe(path)
+        n_audio = len(audio(p))
+        force = a.force_lang and n_audio == 1
+        p = apply_lang(p, a.lang, force)
+        j = {"id": jid, "path": path, "title": title, "alt": a.alt or [], "year": year, "created": int(time.time()),
+             "series": title, "series_dir": root, "season": s_, "episode": e,
+             "audio": [x["language"] for x in audio(p)], "tried": [], "donor": None, "lang": a.lang, "lang_force": force}
+        if a.force_lang and not force:
+            save(j, "confirm_lang", f"--force-lang needs exactly one audio track, found {n_audio}")
+        else:
+            save(j, classify(p), "enqueued (series)")
+        made[j["state"]] = made.get(j["state"], 0) + 1
+    print(f"{title} ({year}): {sum(made.values())} episode jobs " + ", ".join(f"{n} {st}" for st, n in sorted(made.items())))
+    for x in skipped:
+        print("  skipped " + x)
+    return 0
+
+
+def cmd_map(a):
+    """Dry run for 5c: which donor file would serve which episode of a season (files from a torrent or a list)."""
+    jobs = [j for j in load_jobs() if j.get("series", "").lower().startswith(a.series.lower()) and j.get("season") == a.season]
+    if not jobs:
+        print("no episode jobs for that series and season", file=sys.stderr)
+        return 2
+    if a.torrent is not None:
+        r, err = arr("transmission.files", "--id", str(a.torrent))
+        if err:
+            print(err, file=sys.stderr)
+            return 1
+        files = [f["name"] for f in r.get("files") or []]
+    else:
+        with open(a.files, encoding="utf-8") as f:
+            files = [x.strip() for x in f if x.strip()]
+    eps = sorted(j["episode"] for j in jobs)
+    m, problems = map_season(files, a.season, eps)
+    for e in eps:
+        print(f"S{a.season:02d}E{e:02d}  {m.get(e, '-')}")
+    print("OK: every episode has one file" if not problems else "NOT USABLE: " + "; ".join(problems))
+    return 0 if not problems else 3
 
 
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
@@ -1220,6 +1337,21 @@ def main():
     pr.add_argument("id", help="job id or id prefix (sets every matching job)")
     pr.add_argument("n", type=int, nargs="?", help="priority (default: next, above every other job)")
     pr.set_defaults(fn=cmd_priority)
+    es = sub.add_parser("enqueue-series", help="one job per episode of a series folder (episode donors come in 5c)")
+    es.add_argument("dir")
+    es.add_argument("--title", help="search title (default: from the folder name)")
+    es.add_argument("--alt", action="append", help="another search title (repeatable)")
+    es.add_argument("--year", type=int)
+    es.add_argument("--lang", help="language of untagged audio, user-confirmed, e.g. bel")
+    es.add_argument("--force-lang", action="store_true", help="the only audio track is --lang whatever its tag says (user)")
+    es.set_defaults(fn=cmd_enqueue_series)
+    mp = sub.add_parser("map", help="dry run: map a season pack's files to a series' episode jobs")
+    mp.add_argument("series", help="series title (prefix)")
+    mp.add_argument("season", type=int)
+    src = mp.add_mutually_exclusive_group(required=True)
+    src.add_argument("--torrent", type=int, help="a torrent already in Transmission")
+    src.add_argument("--files", help="a text file with one file name per line")
+    mp.set_defaults(fn=cmd_map)
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
     tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
     tk.set_defaults(fn=cmd_tick)
@@ -1227,7 +1359,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "requeue", "priority", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "requeue", "priority", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)
