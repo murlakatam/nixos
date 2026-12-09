@@ -559,6 +559,8 @@ JOBS = os.environ.get("LANGREPACK_JOBS", "/srv/media/Transmission/repack/jobs")
 MAX_IN_FLIGHT = 3          # donors downloading at once
 NO_META_DAYS = 1           # no file list after this: try the next donor
 STALL_DAYS = 7             # wanted files not complete after this: try the next donor
+NUDGE_AFTER = 2 * 3600     # bytes left unchanged this long: stop+start+reannounce the torrent (user saw Kiki stuck at 99%)
+NUDGE_EVERY = 6 * 3600     # at most one nudge per torrent in this time
 AUDIO_EXT = (".mka", ".ac3", ".eac3", ".dts", ".aac", ".flac", ".m4a", ".mp3", ".wav", ".opus")
 
 
@@ -750,6 +752,15 @@ def check_download(j):
         return save(j, "ready", f"donor complete: {len(d['files'])} files")
     if age > STALL_DAYS:
         return drop_donor(j, f"stalled at {d['progress']} after {STALL_DAYS} days")
+    now = time.time()
+    if t["leftUntilDone"] != d.get("left"):
+        d["left"], d["left_since"] = t["leftUntilDone"], now
+    elif now - d["left_since"] > NUDGE_AFTER and now - d.get("nudged", 0) > NUDGE_EVERY:
+        _, err = arr("transmission.nudge", "--id", tid)
+        d["nudged"] = now  # also on error: once per NUDGE_EVERY, never every tick
+        idle = (now - d["left_since"]) / 3600
+        log(f"{j['id']}: torrent {tid} no progress for {idle:.1f} h at {d['progress']}: nudge {err or 'ok'}")
+        return save(j, None, f"no progress for {idle:.1f} h at {d['progress']}: nudged" + (f" (failed: {err})" if err else ""))
     save(j, None, f"downloading {d['progress']}")
 
 
