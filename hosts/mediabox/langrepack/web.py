@@ -1,21 +1,33 @@
-"""langrepack-web: a read-only phone page over the langrepack queue, behind `tailscale serve` (tailnet only).
+"""langrepack-web: a phone page over the langrepack queue, behind `tailscale serve` (tailnet only).
 
 Listens on a unix socket that only tailscaled (root) can reach; serve adds Tailscale-User-Login, and only the
 node owner's login (resolved at start into ALLOWED, never in the repo) gets the page. Everything else gets 403.
+Buttons POST (same-origin + token + identity) and run the langrepack CLI, which takes the queue lock: the page
+never writes job files itself, and nothing here deletes files or touches the library.
 """
+import hmac
 import html
 import json
 import os
 import re
+import secrets
 import socketserver
+import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlsplit
 
 JOBS = os.environ.get("LANGREPACK_JOBS", "/srv/media/Transmission/repack/jobs")
 LOGS = os.environ.get("LANGREPACK_LOGS", "/srv/media/Transmission/repack/logs")
 ALLOWED = os.environ.get("LANGREPACK_WEB_ALLOWED", "/run/langrepack-web/allowed")
 SOCKET = os.environ.get("LANGREPACK_WEB_SOCKET", "/run/langrepack-web/web.sock")
+CLI = os.environ.get("LANGREPACK_BIN", "langrepack")
+TOKEN = secrets.token_urlsafe(32)  # CSRF token, per process (a restart just needs a page reload)
+FLASH = []  # one owner: the result of the last action, shown once on the next page
+
+ORDERED = ("need_rus", "donor_download", "ready", "retag")  # states the queue order matters for
+EXEMPTABLE = ("need_rus", "review", "confirm_lang", "rus_only")  # langrepack exempt allows more; keep it to these
 
 # pill colour per state; active work first, then what needs a human, then waiting, then finished
 GROUPS = [
@@ -109,7 +121,48 @@ def card(j, now):
         rows.append(f'<p class="sub">sync: {e(s)}</p>')
     rows.append(f'<p class="note">{e(h.get("note") or "")}</p>'
                 f'<p class="when">{e(ago(h.get("t") or j.get("updated") or now, now))}</p>')
+    rows.append(actions(j))
     return '<article class="card">' + "".join(rows) + "</article>"
+
+
+def actions(j):
+    """Buttons for this job; each posts {t, id, a} back to this page."""
+    e = html.escape
+    hidden = f'<input type=hidden name=t value="{TOKEN}"><input type=hidden name=id value="{e(j["id"])}">'
+    btn = []
+    if j["state"] in ORDERED:
+        btn.append('<button name=a value=next>Do next</button><button name=a value=up aria-label="priority up">▲</button>')
+        if j.get("priority"):
+            btn.append('<button name=a value=down aria-label="priority down">▼</button>')
+    if j["state"] == "donor_download":
+        btn.append('<button name=a value=nudge>Nudge donor</button>')
+    if j["state"] == "exempt":
+        btn.append('<button name=a value=unexempt>Unexempt</button>')
+    out = f'<form method=post class=acts>{hidden}{"".join(btn)}</form>' if btn else ""
+    if j["state"] in EXEMPTABLE:  # behind a disclosure: a reason to type is the confirmation
+        out += (f'<details class=ex><summary>Exempt…</summary><form method=post class=acts>{hidden}'
+                '<input name=why maxlength=200 placeholder="why (e.g. no Russian dub exists)" required>'
+                '<button name=a value=exempt>Exempt</button></form></details>')
+    return out
+
+
+def command(a, job, why):
+    """The langrepack argv for a button, or None. Ids go after `--`, never through a shell."""
+    p = job.get("priority", 0)
+    st = job["state"]
+    if a == "next" and st in ORDERED:
+        return ["priority", "--", job["id"]]
+    if a == "up" and st in ORDERED:
+        return ["priority", "--", job["id"], str(p + 1)]
+    if a == "down" and st in ORDERED and p > 0:
+        return ["priority", "--", job["id"], str(p - 1)]
+    if a == "nudge" and st == "donor_download":
+        return ["nudge", "--", job["id"]]
+    if a == "exempt" and st in EXEMPTABLE and why:
+        return ["exempt", "--", job["id"], f"{why} (user, web)"]
+    if a == "unexempt" and st == "exempt":
+        return ["unexempt", "--", job["id"], "user, web"]
+    return None
 
 
 CSS = """
@@ -126,12 +179,21 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .prio{font-size:12px;color:var(--mute)}.bar{height:8px;background:var(--line);border-radius:4px;margin:10px 0 4px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--act)}.sub,.note,.when{margin:6px 0 0;overflow-wrap:anywhere}
 .sub{font-size:14px;color:var(--mute)}.when{font-size:12px;color:var(--mute)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0}
+.acts button{font:inherit;font-size:14px;min-height:40px;min-width:44px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.acts input{font:inherit;font-size:14px;flex:1 1 200px;min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.ex>summary{margin:10px 0 0;text-transform:none;letter-spacing:0;font-size:14px}
+.flash{background:var(--card);border:1px solid var(--act);border-radius:12px;padding:10px 14px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+.flash.bad{border-color:var(--warn)}
 details>summary{cursor:pointer;color:var(--mute);margin:20px 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em}
 """
 
 
-def page(jobs, now):
+def page(jobs, now, flash=None):
     parts = []
+    if flash:
+        ok, text = flash
+        parts.append(f'<div class="flash{"" if ok else " bad"}">{html.escape(text)}</div>')
     for name, states in GROUPS:
         cards = [card(j, now) for j in jobs if j["state"] in states]
         if not cards:
@@ -163,7 +225,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
@@ -177,16 +240,70 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.identity_ok():
             return self.send(403, "forbidden\n", "text/plain; charset=utf-8")
+        flash = FLASH.pop() if FLASH and self.command == "GET" else None
         try:
-            body = page(load_jobs(), time.time())
+            body = page(load_jobs(), time.time(), flash)
         except Exception as e:  # show the error type, never a page half-rendered
             return self.send(500, f"error: {type(e).__name__}\n", "text/plain; charset=utf-8")
         self.send(200, body)
 
     do_HEAD = do_GET
 
+    def same_origin(self):
+        """The Origin must be this page's host (serve forwards Host); Sec-Fetch-Site, if sent, must agree."""
+        origin = urlsplit(self.headers.get("Origin", ""))
+        hosts = {h for h in (self.headers.get("Host"), self.headers.get("X-Forwarded-Host")) if h}
+        site = self.headers.get("Sec-Fetch-Site")
+        return bool(origin.netloc) and origin.netloc in hosts and site in (None, "same-origin")
+
+    def do_POST(self):
+        if not self.identity_ok():
+            return self.send(403, "forbidden\n", "text/plain; charset=utf-8")
+        if not self.same_origin():
+            audit("refused", "-", "cross-origin")
+            return self.send(403, "cross-origin request refused\n", "text/plain; charset=utf-8")
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 < n <= 4096 or not self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
+            return self.send(400, "bad request\n", "text/plain; charset=utf-8")
+        f = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+        if not hmac.compare_digest(f.get("t", ""), TOKEN):
+            audit("refused", f.get("id", "-"), "bad token")
+            FLASH[:] = [(False, "The page was stale (server restarted): it is reloaded now, press again.")]
+            return self.back()
+        a, jid, why = f.get("a", ""), f.get("id", ""), " ".join(f.get("why", "").split())[:200]
+        job = next((j for j in load_jobs() if j["id"] == jid), None)
+        argv = command(a, job, why) if job else None
+        if not argv:
+            audit(a, jid, "refused: not allowed in this state")
+            FLASH[:] = [(False, f"{a}: not possible for this job any more (page was out of date?)")]
+            return self.back()
+        try:
+            r = subprocess.run([CLI] + argv, capture_output=True, text=True, timeout=60)
+            rc, out = r.returncode, (r.stdout + r.stderr).strip()
+        except subprocess.TimeoutExpired:
+            rc, out = -1, "timed out"
+        audit(a, jid, f"rc={rc}")
+        if rc == 75:
+            out = "The queue is busy (the timer is running, a merge can take a few minutes): try again shortly."
+        title = job.get("title") or jid
+        FLASH[:] = [(rc == 0, f"{title}: {a} {'done' if rc == 0 else 'failed'}" + (f"\n{out[-600:]}" if out else ""))]
+        self.back()
+
+    def back(self):
+        """Post/redirect/get. serve strips its /langrepack prefix from our path, so the browser path is fixed."""
+        self.send_response(303)
+        self.send_header("Location", "/langrepack")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, fmt, *args):  # unix socket: no client address; journald adds the time
         sys.stderr.write((fmt % args) + "\n")
+
+
+def audit(action, jid, result):
+    """One journal line per action. The identity is always the node owner (else 403), so it is not logged."""
+    sys.stderr.write(f"audit action={action!r} id={jid!r} {result}\n")
+    sys.stderr.flush()
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
