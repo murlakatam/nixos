@@ -684,9 +684,7 @@ def run_request(req, status):
 
 def work():
     """Service entry: run every queued request, oldest first; always take it out of the queue."""
-    if not os.path.isdir(QUEUE):
-        return 0
-    for name in sorted(os.listdir(QUEUE)):
+    for name in sorted(os.listdir(QUEUE)) if os.path.isdir(QUEUE) else []:
         if not name.endswith(".json"):
             continue
         path = os.path.join(QUEUE, name)
@@ -722,7 +720,68 @@ def work():
             continue
         status.line(f"{'done' if not failed else 'FAILED'}: {len(files)} file(s) in {req['out']}" + (f"; failed episodes {','.join(map(str, failed))}" if failed else ""))
         status.finish("failed" if failed else "done", files)
+    blackhole()
     return 0
+
+
+# ---- blackhole: Sonarr's "Usenet Blackhole" download client ------------------
+#
+# Sonarr grabs an anibel release (newznab below) by writing its .nzb into BH_NZB. The worker takes it out,
+# fetches the episode into BH_TMP/<release>/, then renames that folder into BH_DONE (Sonarr's watch folder) in
+# one step, so Sonarr never sees a half-written file; Sonarr imports (moves) it and removes the folder.
+# A failed fetch is invisible to Sonarr (blackholes have no failed state): it waits; see `anibel status`.
+
+BLACKHOLE = os.path.join(STAGING, "blackhole")
+BH_NZB = os.path.join(BLACKHOLE, "nzb")
+BH_DONE = os.path.join(BLACKHOLE, "done")
+BH_TMP = os.path.join(BLACKHOLE, ".incoming")
+NZB_META = re.compile(r'<meta type="anibel-(slug|episode)">([^<]*)</meta>')
+
+
+def blackhole():
+    for d in (BLACKHOLE, BH_NZB, BH_DONE, BH_TMP):
+        os.makedirs(d, mode=0o2775, exist_ok=True)  # group media + setgid from repack/anibel (UMask 0002)
+    for name in sorted(os.listdir(BH_NZB)):
+        path = os.path.join(BH_NZB, name)
+        if not name.endswith(".nzb") or not os.path.isfile(path):
+            continue
+        if time.time() - os.path.getmtime(path) < 3:
+            time.sleep(3)  # Sonarr may still be writing it
+        try:
+            with open(path, encoding="utf-8") as f:
+                meta = dict(NZB_META.findall(f.read(65536)))
+        except (OSError, UnicodeDecodeError):
+            meta = {}
+        os.remove(path)  # first, as with the queue: it can't re-trigger anibel-fetch.path
+        title, slug, ep = name[:-4], meta.get("slug", ""), meta.get("episode", "")
+        if not SLUG.match(slug) or not ep.isdigit() or title.startswith(".") or "/" in title:
+            print(f"blackhole: {name}: not an anibel nzb; dropped (remove it from Sonarr's queue)", flush=True)
+            continue
+        rid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+        tmp = os.path.join(BH_TMP, title)
+        req = {"id": rid, "op": "fetch", "slug": slug, "episodes": ep, "audioOnly": False, "out": tmp,
+               "requested": time.time(), "sonarr": title}
+        try:
+            status = Status(rid, req)
+        except OSError as e:
+            print(f"blackhole {title}: can't write its status file: {e}; dropped", flush=True)
+            continue
+        status.line(f"start: Sonarr grab {title} = {slug} episode {ep}")
+        try:
+            files, failed = run_request(req, status)
+            if failed or len(files) != 1:
+                raise RuntimeError(f"expected 1 file, got {len(files)} (failed: {failed})")
+            os.rename(files[0], os.path.join(tmp, title + ".mkv"))
+            final = os.path.join(BH_DONE, title)
+            if os.path.exists(final):
+                shutil.rmtree(final)  # a leftover from an earlier grab of the same release
+            os.rename(tmp, final)
+        except (ApiChanged, NotFound, RuntimeError, OSError, SystemExit) as e:
+            status.line(f"FAILED: {e}. Sonarr keeps waiting for {title}: remove it from Sonarr's queue (blocklist) and search again")
+            status.finish("failed")
+            continue
+        status.line(f"done: {final} (Sonarr imports it from there)")
+        status.finish("done", [os.path.join(final, title + ".mkv")])
 
 
 # ---- add: fetch, then import into Sonarr/Radarr via arr-tools (as the caller) ----

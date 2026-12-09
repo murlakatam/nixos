@@ -75,11 +75,18 @@ Belarusian; langrepack looks for a Russian donor).
 Exit codes: 0 ok, 1 not found / bad input, 3 anibel answered in an unexpected shape (the undocumented API
 changed or the site is down). On 3, report the message to the user; don't work around it with curl.
 
-## Indexer (Prowlarr/Sonarr)
+## Indexer and download client (Prowlarr/Sonarr)
 
 `anibel-newznab.service` serves anibel as a Newznab feed on 127.0.0.1:9697: Prowlarr indexer `anibel`
 (declared in declarr.nix), pushed to Sonarr. One release per dubbed episode, e.g.
 `Fallout.S02E01.1080p.WEB-DL.AAC.H.264-anibel` (season from the title: "2 season", "3rd Season"; else 1;
-size estimated from the stream bitrate). Series only; interactive search only (app profile `anibel`: no RSS,
-no automatic search) until the download client exists, so grabbing an anibel release from Sonarr doesn't work
-yet: use `anibel add`. Logs: `journalctl -u anibel-newznab`.
+size estimated from the stream bitrate). Series only. App profile `anibel`: interactive search only (no RSS,
+no automatic search), so Sonarr only grabs anibel when someone picks the release in its UI.
+
+A grab goes to Sonarr's download client `anibel` (Usenet Blackhole): Sonarr writes the .nzb into
+`repack/anibel/blackhole/nzb/`, `anibel-fetch.service` fetches the episode, then moves the finished folder
+into `blackhole/done/` in one rename; Sonarr imports (moves) it from there. Each grab shows in `anibel status`.
+
+- A failed grab is invisible to Sonarr (blackhole has no failed state): it stays in Sonarr's queue. Check
+  `anibel status`, then remove it from the queue (`arr-tools sonarr.queue` / `sonarr.queue.remove`) and retry.
+- `anibel add` stays the way to add a series that isn't in Sonarr, or to import without a search.

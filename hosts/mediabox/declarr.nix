@@ -393,7 +393,20 @@
       qualityDefinition = sonarrSizes;
       customFormatSet = hevcFormat // baravikFormat;
       qualityProfilePatch = sonarrProfiles;
-      downloadClient = transmission {tvImportedCategory = "sonarr";};
+      downloadClient =
+        transmission {tvImportedCategory = "sonarr";}
+        // {
+          # anibel grabs (anibel.nix, anibel.py `blackhole`): Sonarr drops the .nzb, anibel-fetch.service fetches
+          # and puts the finished episode folder into the watch folder in one rename. Folders: group media 2775.
+          anibel = {
+            name = "anibel";
+            implementation = "UsenetBlackhole";
+            fields = {
+              nzbFolder = "/srv/media/Transmission/repack/anibel/blackhole/nzb";
+              watchFolder = "/srv/media/Transmission/repack/anibel/blackhole/done";
+            };
+          };
+        };
       rootFolder = [
         "/srv/media/Media/TV Shows/Regular"
         "/srv/media/Media/TV Shows/Kids"
@@ -427,7 +440,7 @@
       downloadClient = {};
       appProfile = {
         Standard = {};
-        # anibel (anibel.nix): interactive search only until its download client exists; no RSS grabs.
+        # anibel (anibel.nix): interactive search only (a grab from the Sonarr UI works); no RSS or automatic grabs.
         anibel = {
           enableRss = false;
           enableAutomaticSearch = false;
