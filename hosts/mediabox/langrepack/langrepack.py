@@ -871,7 +871,9 @@ def work_one(j):
         if not pick:
             return save(j, "review", why)
     donor = pick[0]
-    if probe(donor)["duration"] is None:
+    # .dtshd always: ffmpeg 9.0's dtshd demuxer keeps avio_skip()'s int64 in an int, so a STRMDATA chunk ending between
+    # 2 and 4 GiB fails ffprobe ('Error number -N occurred'; Inception, found by an investigation agent); mkvmerge reads it
+    if donor.lower().endswith(".dtshd") or probe(donor)["duration"] is None:
         # raw elementary audio (.dtshd, .mpa): no duration to compare; rewrap into Matroska first (disk only, seconds)
         donor = os.path.join(out_dir, "donor.mka")
         w = subprocess.run([MKVMERGE, "-q", "-o", donor, pick[0]], capture_output=True)
