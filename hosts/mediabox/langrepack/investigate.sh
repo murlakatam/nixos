@@ -8,9 +8,29 @@ logs=${LANGREPACK_LOGS:-/srv/media/Transmission/repack/logs}
 space=${LANGREPACK_INVESTIGATE_SPACE:?}
 briefs=$HOME/.cache/herdr/briefs
 
+mark() { # langrepack investigating|ask ..., retried while the timer holds the queue lock (a merge: a few minutes)
+  local rc
+  for _ in $(seq 10); do
+    rc=0
+    langrepack "$@" || rc=$?
+    ((rc == 75)) || return "$rc"
+    sleep 30
+  done
+  return 75
+}
+
 pending=0
 if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the oldest request from the web page, if any
   pending=1
+  # first, answers given on the page (langrepack ask --answer) go to the asking agent's tab, then the question closes
+  # join, not @tsv: @tsv doubles backslashes; the CLI already made the answer one line without tabs
+  while IFS=$'\t' read -r aid term answer; do
+    if hc send "$term" "user answer via langrepack-web (job $aid): $answer" >/dev/null; then
+      mark ask "$aid" --clear "answer passed to $term" >/dev/null || echo "warning: could not close the question on $aid" >&2
+    else
+      echo "warning: could not pass the answer on $aid to $term" >&2
+    fi
+  done < <(jq -r 'select(.question.answer) | [.id, .question.terminal, .question.answer.text] | join("\t")' "$jobs"/*.json)
   IFS=$'\t' read -r id note < <(jq -rs '[.[] | select(.investigate_request and (.investigation | not))]
     | sort_by(.investigate_request.t) | first | select(.) | [.id, .investigate_request.note] | @tsv' "$jobs"/*.json) || exit 0
   set -- "$id" "$note"
@@ -23,17 +43,6 @@ if [[ -z $id || $id == */* || ! -f $jobs/$id.json ]]; then
 fi
 job=$jobs/$id.json
 
-mark() { # langrepack investigating ..., retried while the timer holds the queue lock (a merge: a few minutes)
-  local rc
-  for _ in $(seq 10); do
-    rc=0
-    langrepack investigating "$@" || rc=$?
-    ((rc == 75)) || return "$rc"
-    sleep 30
-  done
-  return 75
-}
-
 # One at a time, by the queue's marks (the agent clears its own with --clear). Its tab keeps a shell after claude
 # ends, so a live terminal alone means nothing. A mark is stale when its terminal is gone, no longer runs claude,
 # or is older than 6 h: cleared here.
@@ -44,7 +53,7 @@ while IFS=$'\t' read -r mid term started; do
     echo "an investigation is already running: $mid in $term; one at a time" >&2
     exit $((pending ? 0 : 3)) # a request waits for the next trigger (the agent's --clear is one)
   fi
-  mark "$mid" --clear "stale mark cleared by langrepack-investigate (agent in $term gone or done)" >/dev/null ||
+  mark investigating "$mid" --clear "stale mark cleared by langrepack-investigate (agent in $term gone or done)" >/dev/null ||
     echo "warning: could not clear the stale mark on $mid" >&2
 done < <(jq -r 'select(.investigation) | [.id, .investigation.terminal, .investigation.started] | @tsv' "$jobs"/*.json)
 
@@ -88,7 +97,10 @@ EOF
 
 ## Finish with exactly one of
 - Fixed: \`langrepack requeue $id need_rus|ready|retag "<why>"\` (or \`langrepack choose\` for a donor file).
-- A question only the user can answer: ask it here in this tab, short and phone-readable, and wait.
+- A question only the user can answer: short and phone-readable, in this tab and on the job's card:
+  \`langrepack ask $id "<question>" --option "<answer>" ...\` (buttons; free text works too). Then wait: the
+  answer arrives here typed in as "user answer via langrepack-web: ...", or the user types it here; in that case
+  close the card's question with \`langrepack ask $id --clear\`.
 - Not fixable now: say why in one paragraph here.
 Then clear the card's mark: \`langrepack investigating $id --clear "<one-line outcome>"\`, and end with a
 3-line summary here (the user reads it on the phone).
@@ -124,7 +136,7 @@ rename_tab() { # best effort: the app names a labelled terminal's tab by number;
 }
 
 rename_tab
-if mark "$id" --terminal "$addr" "$note"; then
+if mark investigating "$id" --terminal "$addr" "$note"; then
   echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
   exit 0
 fi

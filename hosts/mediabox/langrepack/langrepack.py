@@ -1161,6 +1161,7 @@ def cmd_investigating(a):
     if a.clear:
         j.pop("investigation", None)
         j.pop("investigate_request", None)
+        j.pop("question", None)
         save(j, None, f"investigation ended{': ' + a.note if a.note else ''}")
     elif a.terminal:
         j.pop("investigate_request", None)
@@ -1175,6 +1176,36 @@ def cmd_investigating(a):
     else:
         print("pass --terminal tN, --request or --clear", file=sys.stderr)
         return 2
+    return 0
+
+
+def cmd_ask(a):
+    """A question for the user on the card (the investigating agent asks; the web page answers; eugene's
+    langrepack-investigate --pending forwards the answer to the agent's terminal and clears it)."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j:
+        print("no such job", file=sys.stderr)
+        return 2
+    q = j.get("question")
+    if a.clear:
+        if not q:
+            print("no question", file=sys.stderr)
+            return 2
+        j.pop("question")
+        save(j, None, f"question closed{': ' + a.text if a.text else ''}")
+    elif a.answer:  # free text is allowed on purpose (options are shortcuts); it is typed into a terminal: one plain line
+        text = " ".join("".join(c if c.isprintable() else " " for c in a.text or "").split())[:500]
+        if not q or q.get("answer") or not text:
+            print("no open question, already answered, or no answer text", file=sys.stderr)
+            return 2
+        q["answer"] = {"text": text, "t": int(time.time())}
+        save(j, None, f"answered: {text}")
+    else:
+        if not j.get("investigation") or not a.text:
+            print("ask needs an investigation on the job (langrepack investigating --terminal) and a question", file=sys.stderr)
+            return 2
+        j["question"] = {"q": a.text, "options": a.option or [], "t": int(time.time()), "terminal": j["investigation"]["terminal"]}
+        save(j, None, f"question: {a.text}")
     return 0
 
 
@@ -1669,6 +1700,13 @@ def main():
     iv.add_argument("--clear", action="store_true", help="end the investigation (or cancel a request)")
     iv.add_argument("--request", action="store_true", help="ask for an investigation (started by langrepack-investigate --pending)")
     iv.set_defaults(fn=cmd_investigating)
+    ak = sub.add_parser("ask", help="a question for the user on the card, answered with buttons on the web page")
+    ak.add_argument("id")
+    ak.add_argument("text", nargs="?", help="the question; with --answer the answer; with --clear why (optional)")
+    ak.add_argument("--option", action="append", help="an answer button (repeat); the page also takes free text")
+    ak.add_argument("--answer", action="store_true", help="answer the open question (the web page)")
+    ak.add_argument("--clear", action="store_true", help="close the question (answer delivered, or asked in the tab)")
+    ak.set_defaults(fn=cmd_ask)
     rq = sub.add_parser("requeue", help="a job in review back into the queue after a fix")
     rq.add_argument("id")
     rq.add_argument("state", choices=["need_rus", "ready", "retag"],
@@ -1708,7 +1746,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "requeue", "priority", "recheck-bel", "alt", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "priority", "recheck-bel", "alt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)

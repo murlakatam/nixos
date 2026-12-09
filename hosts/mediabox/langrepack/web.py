@@ -124,6 +124,11 @@ def card(j, now):
     s = sync_text(last_report(j)) if j["state"] not in ("need_rus", "donor_download") else ""
     if s:
         rows.append(f'<p class="sub">sync: {e(s)}</p>')
+    q = j.get("question")
+    if q:
+        rows.append(f'<p class="q">Question: {e(q.get("q") or "")}</p>')
+        if q.get("answer"):
+            rows.append(f'<p class="sub">answered: {e(q["answer"]["text"])} (passing it to the agent)</p>')
     rows.append(f'<p class="note">{e(h.get("note") or "")}</p>'
                 f'<p class="when">{e(ago(h.get("t") or j.get("updated") or now, now))}</p>')
     rows.append(actions(j))
@@ -148,6 +153,14 @@ def actions(j):
         out += (f'<details class=ex><summary>Exempt…</summary><form method=post class=acts>{hidden}'
                 '<input name=why maxlength=200 placeholder="why (e.g. no Russian dub exists)" required>'
                 '<button name=a value=exempt>Exempt</button></form></details>')
+    q = j.get("question")
+    if q and not q.get("answer"):  # option buttons carry their text as `why`; the free-text form below is the fallback
+        opts = "".join(f'<button name=why value="{e(o)}">{e(o)}</button>' for o in q.get("options") or [])
+        if opts:
+            out += f'<form method=post class=acts>{hidden}<input type=hidden name=a value=answer>{opts}</form>'
+        out += (f'<form method=post class=acts>{hidden}'
+                '<input name=why maxlength=500 placeholder="your answer" required>'
+                '<button name=a value=answer>Answer</button></form>')
     if investigable(j):
         out += (f'<details class=ex><summary>Investigate…</summary><form method=post class=acts>{hidden}'
                 '<input name=why maxlength=200 placeholder="what to look at (optional)">'
@@ -175,6 +188,9 @@ def command(a, job, why):
         return ["exempt", "--", job["id"], f"{why} (user, web)"]
     if a == "unexempt" and st == "exempt":
         return ["unexempt", "--", job["id"], "user, web"]
+    q = job.get("question")
+    if a == "answer" and q and not q.get("answer") and why:  # eugene's path unit types it into the agent's tab
+        return ["ask", "--answer", "--", job["id"], why]
     if a == "investigate" and investigable(job):  # only recorded here; eugene's path unit starts the agent
         return ["investigating", "--request", "--", job["id"]] + ([why] if why else [])
     return None
@@ -194,6 +210,7 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .prio{font-size:12px;color:var(--mute)}.bar{height:8px;background:var(--line);border-radius:4px;margin:10px 0 4px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--act)}.sub,.note,.when{margin:6px 0 0;overflow-wrap:anywhere}
 .sub{font-size:14px;color:var(--mute)}.when{font-size:12px;color:var(--mute)}
+.q{margin:8px 0 0;font-weight:600;color:var(--warn)}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0}
 .acts button{font:inherit;font-size:14px;min-height:40px;min-width:44px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .acts input{font:inherit;font-size:14px;flex:1 1 200px;min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
@@ -285,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
             audit("refused", f.get("id", "-"), "bad token")
             FLASH[:] = [(False, "The page was stale (server restarted): it is reloaded now, press again.")]
             return self.back()
-        a, jid, why = f.get("a", ""), f.get("id", ""), " ".join(f.get("why", "").split())[:200]
+        a, jid, why = f.get("a", ""), f.get("id", ""), " ".join(f.get("why", "").split())[:500]
         job = next((j for j in load_jobs() if j["id"] == jid), None)
         argv = command(a, job, why) if job else None
         if not argv:

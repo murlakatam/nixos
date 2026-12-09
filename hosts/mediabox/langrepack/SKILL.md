@@ -36,6 +36,8 @@ langrepack choose <id> <file>     # a job in review: pick the donor audio file b
 langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a fix: next donor (this one's torrent
                                   # is removed) / merge again (donor files on disk) / retag (jobs with no donor)
 langrepack investigating <id> --terminal tN ["what"] | --request ["what"] | --clear ["outcome"]  # card mark; --request: the web button
+langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a question on the card (needs an investigation);
+                                  # the page answers, eugene's path unit types the answer into the agent's tab
 langrepack-investigate <id> ["note"]  # start an investigation agent in a Herdr tab (space investigations), one at a time;
                                   # requests from the page start by themselves (eugene path unit: --pending)
 langrepack override <hours>       # the room is free: allow merges outside 09:00-20:00 for N hours; 0 cancels
