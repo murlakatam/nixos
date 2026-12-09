@@ -1,5 +1,5 @@
 # langrepack: add Russian/English audio from a donor release to a Belarusian (baravik) base, in sync.
-# CLI: probe, merge, search, enqueue, status, step, work, choose, exempt, tick, override. Slice 4c: a timer runs `tick`
+# CLI: probe, merge, search, enqueue, status, step, work, choose, exempt, priority, tick, override. Slice 4c: a timer runs `tick`
 # as its own static user (it parses untrusted torrent media unattended, so no access to eugene's home).
 # Design: ~/migration/docs/lang-repack-design.md. Tracker: ~/migration/docs/langrepack-TODO.md.
 {
@@ -35,6 +35,7 @@ in {
 
   config = {
     environment.systemPackages = [langrepack];
+    home-manager.users.eugene.home.file.".claude/skills/langrepack/SKILL.md".source = ./langrepack/SKILL.md;
 
     users.users.langrepack = {
       isSystemUser = true;

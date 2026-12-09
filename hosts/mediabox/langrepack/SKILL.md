@@ -1,0 +1,54 @@
+---
+name: langrepack
+description: Work the langrepack queue on mediabox (adds Russian/English audio from a donor release to Belarusian films, in sync) via the `langrepack` CLI - status, enqueue, priority (what goes next), exempt, override (merge outside 09:00-20:00), search, and what each job state means. Use whenever an agent on mediabox needs to look at or change the langrepack queue, instead of editing job JSON in repack/jobs/ or running the timer's unit.
+---
+
+# langrepack (mediabox)
+
+The queue is one JSON file per library file in `/srv/media/Transmission/repack/jobs/`. A timer runs
+`langrepack tick` every 15 min as user `langrepack`: it picks and fetches donors, merges ready jobs
+(09:00-20:00 only, one per tick), swaps the result into the library via arr-tools, and cleans up.
+
+- **Change the queue only through the CLI.** Every writer takes the flock on `jobs/.lock`; never edit,
+  move or delete job JSON by hand (the timer would overwrite or lose it). Job files are read-only to you.
+- **Exit 75** = the queue is busy (the timer is in a tick, usually seconds, a few minutes during a merge).
+  Wait and retry; don't break the lock.
+- You run as eugene, which owns `jobs/`, so the CLI works without sudo or group media.
+- Never run `langrepack work` or `tick` yourself during quiet hours (~21:00 to morning): they use CPU.
+  `step` is cheap (searches and adds torrents only).
+
+## Commands
+
+```sh
+langrepack status                 # one line per job: state, id, donor torrent + progress, last note
+langrepack status --json          # everything (history, donor, priority, ...); pipe through jq
+langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y --alt 'Русское'] [--lang bel]
+langrepack priority <id|prefix>   # put it next: above every other job
+langrepack priority <id|prefix> N # explicit priority (higher first); 0 clears it
+langrepack exempt <id> "why"      # exceptions list: never searched or merged (e.g. no Russian dub exists)
+langrepack choose <id> <file>     # a job in review: pick the donor audio file by hand (-> ready)
+langrepack override <hours>       # the room is free: allow merges outside 09:00-20:00 for N hours; 0 cancels
+langrepack search "Title" --year Y [--alt 'Русское'] [--kind base|donor]  # ranked candidates, a human picks
+```
+
+**Order.** Jobs are processed by priority (higher first, unset = 0), then by id (alphabetical). This
+order decides which `need_rus` jobs get one of the 3 donor download slots and which `ready` job the next
+merge takes. A prefix sets every job whose id starts with it (later: a whole series or season).
+
+## States
+
+| state | meaning | who moves it |
+|---|---|---|
+| `need_rus` | Belarusian audio only: needs a donor | timer searches and adds the best untried donor (max 3 downloading) |
+| `donor_download` | donor torrent fetching its audio files | timer; stuck 2 h -> nudged; no files after 1 day or not done after 7 -> next donor |
+| `ready` | donor audio here, waiting for a merge | timer, in the window (or `override`) |
+| `retag` | has bel + rus already, only track order/flags to fix | timer, in the window |
+| `merging` | merge running (a crash/restart resumes it) | timer |
+| `verified` | merged output checked, waiting for the library swap | timer |
+| `swapped` | new file is in the library; donors to remove | timer cleanup -> `done` |
+| `done` | finished | - |
+| `review` | no donor worked, or the merge failed sync/verify: needs a human (see the last note, repack/logs) | you/user: `choose`, `exempt`, or ask the user |
+| `exempt` | on the exceptions list, never touched | `exempt` (by the user's decision) |
+| `rus_only` / `confirm_lang` | no Belarusian audio / languages untagged: not langrepack's job as is | ask the user (an untagged track that is Belarusian needs `enqueue --lang bel`; an existing job id is refused) |
+
+Ask the user before exempting a job or choosing a donor file: those are their calls.

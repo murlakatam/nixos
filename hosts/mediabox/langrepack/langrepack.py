@@ -764,8 +764,13 @@ def check_download(j):
     save(j, None, f"downloading {d['progress']}")
 
 
+def ordered(jobs):
+    """Queue order: higher priority first (unset = 0), then by id (alphabetical, as before priorities)."""
+    return sorted(jobs, key=lambda j: (-j.get("priority", 0), j["id"]))
+
+
 def step_jobs(ids):
-    jobs = load_jobs(ids)
+    jobs = ordered(load_jobs(ids))
     for j in jobs:
         if j["state"] == "donor_download":
             check_download(j)
@@ -904,6 +909,29 @@ def cmd_choose(a):
     return 0
 
 
+def cmd_priority(a):
+    """Set the queue priority of every job whose id starts with a.id (one film, or later a series/season)."""
+    jobs = load_jobs()
+    hit = [j for j in jobs if j["id"].startswith(a.id)]
+    if not hit:
+        print("no job id starts with that", file=sys.stderr)
+        return 2
+    n = a.n
+    if n is None:  # "next": above every other job
+        n = max([j.get("priority", 0) for j in jobs if j not in hit] + [0]) + 1
+    if n < 0:
+        print("priority must be >= 0 (0 clears it)", file=sys.stderr)
+        return 2
+    for j in hit:
+        if n:
+            j["priority"] = n
+        else:
+            j.pop("priority", None)
+        save(j, None, f"priority {n}" if n else "priority cleared")
+        print(f"{j['id']}: priority {n}")
+    return 0
+
+
 def cmd_exempt(a):
     """The exceptions list: jobs in state 'exempt' are never searched or merged (e.g. a Belarusian film with no Russian dub)."""
     (j,) = load_jobs([a.id]) or [None]
@@ -1003,7 +1031,7 @@ def cmd_tick(a):
     step_jobs(None)
     cleanup()
     if in_window(a.window):
-        for j in load_jobs():
+        for j in ordered(load_jobs()):
             if j["state"] in ("ready", "retag"):
                 try:
                     work_one(j)
@@ -1069,6 +1097,10 @@ def main():
     x.add_argument("id")
     x.add_argument("why", help="reason, e.g. 'Belarusian film, no Russian dub exists (user)'")
     x.set_defaults(fn=cmd_exempt)
+    pr = sub.add_parser("priority", help="queue order: a higher priority gets donors and merges first; 0 clears")
+    pr.add_argument("id", help="job id or id prefix (sets every matching job)")
+    pr.add_argument("n", type=int, nargs="?", help="priority (default: next, above every other job)")
+    pr.set_defaults(fn=cmd_priority)
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
     tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
     tk.set_defaults(fn=cmd_tick)
@@ -1076,7 +1108,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "tick"):
+    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "priority", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)
