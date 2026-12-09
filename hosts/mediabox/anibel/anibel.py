@@ -201,7 +201,7 @@ def hls_details(video_id):
     for line, uri in STREAM_LINE.findall(master):
         a = {k: val.strip('"') for k, val in ATTR.findall(line)}
         if re.match(r"^\d+x\d+$", a.get("RESOLUTION", "")):
-            video.append((int(a["RESOLUTION"].split("x")[1]), a["RESOLUTION"], uri.strip()))
+            video.append((int(a["RESOLUTION"].split("x")[1]), a["RESOLUTION"], uri.strip(), int(a.get("AVERAGE-BANDWIDTH") or 0)))
     if not audio or not video:
         raise ApiChanged(f"{master_url}: no audio renditions or video streams found")
     return {
@@ -212,6 +212,7 @@ def hls_details(video_id):
         "renditions": audio,
         "video": max(video)[1],
         "videoUri": max(video)[2],
+        "bandwidth": max(video)[3] or None,  # average bits/s of the best variant with one audio track
         "subtitles": subs,
     }
 
@@ -885,6 +886,185 @@ def add(args):
     say("done")
 
 
+# ---- newznab: anibel as a Prowlarr indexer (anibel-newznab.service) -------------
+#
+# A read-only Newznab feed on 127.0.0.1, added to Prowlarr as "Generic Newznab" (declarr), which syncs it
+# to Sonarr. One release per dubbed episode, titled so Sonarr's parser gets series, SxxEyy and quality,
+# with the group "-anibel" (the arrs know no Belarusian; a custom format can match the group).
+# Series only for now (category 5000): films would collide with langrepack's swaps in Radarr.
+# The .nzb behind each link only names slug + episode; the download side is a separate step.
+
+NZ_CAT = 5000
+NZ_CACHE = 6 * 3600  # per-title details (one media + one player call); anibel changes slowly
+NZ_RSS = 50  # latest dub updates in the RSS feed
+SEASON = re.compile(r"^(.*?)[\s:-]*(?:(\d+)(?:st|nd|rd|th)?[\s-]+season|(?:season|sezon)[\s-]+(\d+))\s*$", re.I)
+_nz_cache = {}
+_nz_lock = threading.Lock()
+
+
+def nz_name_season(title_en, slug):
+    """'Fallout 2 season' -> ('Fallout', 2); 'Kusuriya no Hitorigoto 3rd Season' -> (.., 3); else (title, 1)."""
+    name = (title_en or slug).strip()
+    m = SEASON.match(name)
+    if m:
+        return m.group(1).strip(), int(m.group(2) or m.group(3))
+    return name, 1
+
+
+def nz_title(slug):
+    """slug -> {name, season, dubbed: [int episode], res, size} (cached)."""
+    with _nz_lock:
+        hit = _nz_cache.get(slug)
+        if hit and time.time() - hit[0] < NZ_CACHE:
+            return hit[1]
+    m = media(slug)
+    if kind_of(m.get("contentType")) != "series":
+        info = None
+    else:
+        dub = [e for e in need(m, "episodes", list, f"media {slug}") if e.get("type") == "dub"]
+        eps = sorted({int(e["episode"]) for e in dub if isinstance(e.get("episode"), (int, float)) and e["episode"] == int(e["episode"])})
+        info = None
+        if eps:
+            d = details(source_of(next(e for e in dub if e["episode"] == eps[0]), slug))
+            name, season = nz_name_season((m.get("title") or {}).get("en"), slug)
+            height = int(d["video"].split("x")[1]) if d.get("video") else 0
+            m_res = re.search(r"\b(2160|1080|720|576|480)p\b", d.get("sourceName") or "")
+            height = height or (int(m_res.group(1)) if m_res else 0)
+            res = "2160p" if height >= 2000 else "1080p" if height >= 1000 else "720p" if height >= 700 else "480p"
+            extra = 128_000 * max(len(d.get("audio") or [1]) - 1, 0)  # each further audio track, roughly
+            size = d.get("size") or int((d.get("duration") or 1440) * ((d.get("bandwidth") or 1_500_000) + extra) / 8)
+            info = {"name": name, "season": season, "dubbed": eps, "res": res, "size": size}
+    with _nz_lock:
+        _nz_cache[slug] = (time.time(), info)
+    return info
+
+
+def nz_release(slug, info, ep):
+    dotted = re.sub(r"[^\w]+", ".", info["name"]).strip(".")
+    return {
+        "id": f"{slug}|{ep}",
+        "title": f"{dotted}.S{info['season']:02d}E{ep:02d}.{info['res']}.WEB-DL.AAC.H.264-anibel",
+        "size": info["size"],
+    }
+
+
+def nz_search(q, season, ep):
+    out = []
+    for hit in search(q, 20):
+        if hit["kind"] != "series" or not hit["dubEpisodes"]:
+            continue
+        info = nz_title(hit["slug"])
+        if not info or (season is not None and info["season"] != season):
+            continue
+        out += [nz_release(hit["slug"], info, n) for n in info["dubbed"] if ep is None or n == ep]
+    return out
+
+
+def nz_recent():
+    reply = gql("query($n:Int!){getUpdatesList(offset:0,limit:$n,type:DUB){docs{slug mediaType contentType num released}}}", n=NZ_RSS)
+    if reply.get("errors"):
+        raise ApiChanged(f"getUpdatesList: {reply['errors'][0].get('message')}")
+    docs = need(need(reply["data"], "getUpdatesList", dict, "getUpdatesList"), "docs", list, "getUpdatesList")
+    out = []
+    for d in docs:
+        if d.get("mediaType") not in MEDIA_TYPES or kind_of(d.get("contentType")) != "series" or not isinstance(d.get("num"), int):
+            continue
+        info = nz_title(d["slug"])
+        if info and d["num"] in info["dubbed"]:
+            out.append({**nz_release(d["slug"], info, d["num"]), "date": (d.get("released") or 0) / 1000})
+    return out
+
+
+def nz_caps():
+    return ('<?xml version="1.0" encoding="UTF-8"?><caps><server title="anibel"/><limits max="100" default="100"/>'
+            '<searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/>'
+            '<movie-search available="no" supportedParams="q"/></searching>'
+            f'<categories><category id="{NZ_CAT}" name="TV"/></categories></caps>')
+
+
+def nz_feed(items, base):
+    from email.utils import formatdate
+    from xml.sax.saxutils import escape, quoteattr
+    rows = []
+    for it in items:
+        link = f"{base}/api?t=get&id={urllib.parse.quote(it['id'], safe='')}"
+        rows.append(
+            f"<item><title>{escape(it['title'])}</title><guid isPermaLink=\"false\">anibel-{escape(it['id'])}</guid>"
+            f"<link>{escape(link)}</link><pubDate>{formatdate(it.get('date') or time.time())}</pubDate>"
+            f"<enclosure url={quoteattr(link)} length=\"{it['size']}\" type=\"application/x-nzb\"/>"
+            f"<newznab:attr name=\"category\" value=\"{NZ_CAT}\"/><newznab:attr name=\"size\" value=\"{it['size']}\"/></item>")
+    return ('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
+            f'<channel><title>anibel</title><newznab:response offset="0" total="{len(items)}"/>{"".join(rows)}</channel></rss>')
+
+
+def nz_nzb(rid):
+    """The 'download': a minimal valid NZB that names the anibel slug + episode for the download client."""
+    from xml.sax.saxutils import escape
+    slug, _, ep = rid.partition("|")
+    if not SLUG.match(slug) or not ep.isdigit():
+        raise NotFound(f"bad release id {rid!r}")
+    info = nz_title(slug)
+    if not info or int(ep) not in info["dubbed"]:
+        raise NotFound(f"{slug} has no dubbed episode {ep}")
+    title = nz_release(slug, info, int(ep))["title"]
+    return ('<?xml version="1.0" encoding="UTF-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><head>'
+            f'<meta type="name">{escape(title)}</meta><meta type="anibel-slug">{escape(slug)}</meta><meta type="anibel-episode">{ep}</meta></head>'
+            f'<file poster="anibel" date="0" subject="{escape(title)}"><groups><group>anibel</group></groups>'
+            f'<segments><segment bytes="1" number="1">{escape(slug)}-{ep}@anibel</segment></segments></file></nzb>')
+
+
+def serve_newznab(port):
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # path only: Prowlarr may put an apikey in the query
+            print(f"{self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''}", file=sys.stderr, flush=True)
+
+        def reply(self, code, body, ctype="application/xml"):
+            data = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def error(self, code, text):
+            from xml.sax.saxutils import quoteattr
+            self.reply(200, f'<?xml version="1.0" encoding="UTF-8"?><error code="{code}" description={quoteattr(text[:300])}/>')
+
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            if u.path.rstrip("/") not in ("/api", ""):
+                return self.reply(404, "not found", "text/plain")
+            qs = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            t = qs.get("t", "")
+            base = f"http://{self.headers.get('Host') or f'127.0.0.1:{port}'}"
+            try:
+                cat = {int(c) for c in qs.get("cat", "").split(",") if c.isdigit()}
+                if t == "caps":
+                    return self.reply(200, nz_caps())
+                if t == "get":
+                    return self.reply(200, nz_nzb(qs.get("id", "")), "application/x-nzb")
+                if t not in ("search", "tvsearch"):
+                    return self.error(202, f"function {t!r} not available")
+                if cat and not any(c // 1000 == NZ_CAT // 1000 for c in cat):
+                    return self.reply(200, nz_feed([], base))
+                q = qs.get("q", "").strip()
+                season = int(qs["season"]) if qs.get("season", "").isdigit() else None
+                ep = int(qs["ep"]) if qs.get("ep", "").isdigit() else None
+                items = nz_search(q, season, ep) if q else nz_recent()
+                off, lim = int(qs.get("offset") or 0), min(int(qs.get("limit") or 100), 100)
+                self.reply(200, nz_feed(items[off:off + lim], base))
+            except NotFound as e:
+                self.error(300, str(e))
+            except (ApiChanged, ValueError) as e:
+                self.error(900, f"anibel: {e}")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"anibel newznab on 127.0.0.1:{port}", file=sys.stderr, flush=True)
+    srv.serve_forever()
+
+
 # ---- output ---------------------------------------------------------------
 
 
@@ -956,6 +1136,8 @@ def main(argv=None):
     a = sub.add_parser("rm", help="delete a folder under the staging dir (done by the worker, which owns the files)")
     a.add_argument("folder", help=f"folder name under {STAGING}, e.g. a slug")
     sub.add_parser("work", help="(anibel-fetch.service only) run the queued fetch requests")
+    a = sub.add_parser("serve-newznab", help="(anibel-newznab.service only) Newznab feed for Prowlarr on 127.0.0.1")
+    a.add_argument("--port", type=int, default=9697)
     args = p.parse_args(argv)
     try:
         if args.cmd == "search":
@@ -985,6 +1167,8 @@ def main(argv=None):
             for r in [] if args.json else res:
                 print(f"{r['id']}  {r['state']:7} {r.get('op') or 'fetch'} {r['slug']} eps {r['episodes'] or 'all'}{' audio-only' if r['audioOnly'] else ''}  {len(r['files'])} file(s)")
                 print(f"    {r['progress'] or r['last'] or ''}")
+        elif args.cmd == "serve-newznab":
+            serve_newznab(args.port)
         elif args.cmd == "work":
             return work()
         if getattr(args, "json", False):

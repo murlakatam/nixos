@@ -425,7 +425,15 @@
       config.host.apiKey = sec "arr-prowlarr-apikey";
       inherit tags;
       downloadClient = {};
-      appProfile.Standard = {};
+      appProfile = {
+        Standard = {};
+        # anibel (anibel.nix): interactive search only until its download client exists; no RSS grabs.
+        anibel = {
+          enableRss = false;
+          enableAutomaticSearch = false;
+          enableInteractiveSearch = true;
+        };
+      };
       indexer =
         {
           "RuTracker.org" = {
@@ -456,6 +464,18 @@
                 username = sec "baravik-username";
                 password = sec "baravik-password";
               };
+          };
+        }
+        // {
+          # anibel.net Belarusian dubs: anibel-newznab.service (anibel.nix), series only (TV category, so
+          # Prowlarr pushes it to Sonarr, not Radarr). No key: it listens on 127.0.0.1 only.
+          "anibel" = {
+            indexerName = "Generic Newznab";
+            appProfileId = "anibel";
+            fields = {
+              baseUrl = "http://127.0.0.1:9697";
+              apiPath = "/api";
+            };
           };
         };
       applications = {

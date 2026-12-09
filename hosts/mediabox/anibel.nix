@@ -4,6 +4,7 @@
 # anibel-fetch.service as its own static user `anibel` (group media): it downloads and remuxes (ffmpeg -c copy)
 # into repack/anibel/<slug>/. It parses untrusted media, so: network, but no home, no write outside its staging.
 # Step 3: `anibel add` (as eugene): fetch, then import via arr-tools (never over a library file), Plex scan, langrepack enqueue.
+# anibel-newznab.service: a read-only Newznab feed on 127.0.0.1:9697, the "anibel" indexer in Prowlarr (declarr.nix).
 {pkgs, ...}: let
   ffmpeg = pkgs.ffmpeg-headless;
   src =
@@ -71,6 +72,42 @@ in {
       Nice = 10;
       IOSchedulingClass = "idle";
       TimeoutStartSec = "12h";
+    };
+  };
+
+  # Newznab feed for Prowlarr (declarr.nix: indexer "anibel", baseUrl must match the port). Read-only:
+  # catalogue + player API lookups, no files written.
+  systemd.services.anibel-newznab = {
+    description = "anibel Newznab feed for Prowlarr on 127.0.0.1:9697";
+    wantedBy = ["multi-user.target"];
+    before = ["prowlarr.service"];
+    after = ["network-online.target"];
+    wants = ["network-online.target"];
+    serviceConfig = {
+      ExecStart = "${anibel}/bin/anibel serve-newznab --port 9697";
+      DynamicUser = true;
+      Restart = "always";
+      RestartSec = 5;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
+      NoNewPrivileges = true;
+      CapabilityBoundingSet = "";
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      ProtectProc = "invisible";
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      LockPersonality = true;
+      SystemCallArchitectures = "native";
+      SystemCallFilter = ["@system-service" "~@privileged"];
+      MemoryMax = "256M";
     };
   };
 }
