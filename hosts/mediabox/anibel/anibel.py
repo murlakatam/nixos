@@ -532,12 +532,13 @@ def lang3(code):
     return LANG3.get((code or "").lower(), (code or "und").lower())
 
 
-def mux_args(inputs, audio, subs):
+def mux_args(inputs, audio, subs, video=True):
     """inputs: [path]; audio: [(input, stream, lang)] bel first; subs: [(input, stream, lang, title)]. Video from input 0."""
     args = []
     for p in inputs:
         args += ["-i", p]
-    args += ["-map", "0:v:0"]
+    if video:
+        args += ["-map", "0:v:0"]
     for i, s, _ in audio:
         args += ["-map", f"{i}:{s}"]
     for i, s, *_ in subs:
@@ -572,7 +573,7 @@ def fetch_hls(src, work, dest, audio_only, label, status):
         raise RuntimeError(f"{label}: no Belarusian audio rendition (audio: {','.join(map(str, langs))})")
     master = src["master"].rsplit("/", 1)[0] + "/"
     bel = [r for r in src["renditions"] if r["language"] in ("bel", "be")][:1]
-    orig = [] if audio_only else [r for r in src["renditions"] if r["language"] not in ("bel", "be")]
+    orig = [r for r in src["renditions"] if r["language"] not in ("bel", "be")]
     tracks = [] if audio_only else [("video", urllib.parse.urljoin(master, src["videoUri"]))]
     tracks += [(f"audio-{r['language']}", urllib.parse.urljoin(master, r["uri"])) for r in bel + orig]
     for k, (name, url) in enumerate(tracks, 1):
@@ -586,14 +587,11 @@ def fetch_hls(src, work, dest, audio_only, label, status):
                 get_bytes(urllib.parse.urlunsplit(u._replace(path=urllib.parse.quote(u.path))), p)
             subs.append((p, os.path.splitext(urllib.parse.unquote(url.rsplit("/", 1)[-1]))[0]))
     status.progress(f"{label}: remux")
-    if audio_only:
-        ffmpeg(["-i", os.path.join(work, tracks[0][0] + ".mp4"), "-map", "0:a:0", "-map_metadata", "-1", "-c", "copy",
-                "-metadata:s:a:0", "language=bel", "-disposition:a:0", "default"], dest)
-        return
     inputs = [os.path.join(work, n + ".mp4") for n, _ in tracks] + [p for p, _ in subs]
-    audio = [(i, "a:0", lang3(r["language"])) for i, r in enumerate(bel + orig, 1)]
+    first = 0 if audio_only else 1  # input index of the bel audio (after the video, if any)
+    audio = [(i, "a:0", lang3(r["language"])) for i, r in enumerate(bel + orig, first)]
     sub = [(len(tracks) + k, "s:0", "bel", title) for k, (_, title) in enumerate(subs)]
-    ffmpeg(mux_args(inputs, audio, sub), dest)
+    ffmpeg(mux_args(inputs, audio, sub, video=not audio_only), dest)
 
 
 def fetch_drive(src, work, dest, audio_only, label, status):
@@ -614,11 +612,10 @@ def fetch_drive(src, work, dest, audio_only, label, status):
     else:
         raise RuntimeError(f"{label}: {len(audio)} audio tracks, none tagged bel; can't tell which is the dub")
     status.progress(f"{label}: remux")
-    if audio_only:
-        ffmpeg(["-i", raw, "-map", f"0:{bel['index']}", "-map_metadata", "-1", "-c", "copy",
-                "-metadata:s:a:0", "language=bel", "-disposition:a:0", "default"], dest)
-        return
     rest = [(0, str(s["index"]), lang3((s.get("tags") or {}).get("language"))) for s in audio if s is not bel]
+    if audio_only:
+        ffmpeg(mux_args([raw], [(0, str(bel["index"]), "bel")] + rest, [], video=False), dest)
+        return
     subs = [(0, str(s["index"]), lang3((s.get("tags") or {}).get("language")), None) for s in streams if s["codec_type"] == "subtitle"]
     args = mux_args([raw], [(0, str(bel["index"]), "bel")] + rest, subs)
     ffmpeg(args + ["-map", "0:t?"], dest)  # keep font attachments for .ass
@@ -940,7 +937,7 @@ def main(argv=None):
     a = sub.add_parser("fetch", help="download dubbed episodes/film into the staging dir (runs in anibel-fetch.service)")
     a.add_argument("slug")
     a.add_argument("--episodes", help="e.g. 1-3,5 (default: all dubbed)")
-    a.add_argument("--audio-only", action="store_true", help="one .mka per episode with just the bel track")
+    a.add_argument("--audio-only", action="store_true", help="one .mka per episode: bel audio first (default), then the original audio; no video or subs")
     a.add_argument("--out", help=f"folder under {STAGING} (default: <slug>)")
     a.add_argument("--no-wait", action="store_true", help="queue and return; follow with `anibel status`")
     a = sub.add_parser("status", help="recent fetch requests, or follow one")

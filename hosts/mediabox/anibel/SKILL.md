@@ -30,7 +30,7 @@ anibel show tenki-no-ko --json        # full detail for scripts
 
 ```sh
 anibel fetch Fallout-2-season --episodes 1        # one mkv per dubbed episode (or the film)
-anibel fetch vinland-saga --episodes 1-3 --audio-only   # one .mka per episode: only the bel track
+anibel fetch vinland-saga --episodes 1-3 --audio-only   # one .mka per episode: bel audio (default), then the original; no video/subs
 anibel fetch Bleach --out test --no-wait          # --out: folder under the staging dir; --no-wait: queue and return
 anibel status                                     # recent requests: state, files, last line
 anibel status <id>                                # follow one until done/failed
