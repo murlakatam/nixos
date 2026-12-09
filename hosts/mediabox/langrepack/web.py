@@ -109,6 +109,8 @@ def card(j, now):
     tone = TONE.get(j["state"], "mute")
     title = f"{j.get('title') or j['id']}" + (f" ({j['year']})" if j.get("year") else "")
     prio = f'<span class="prio">#{e(str(j["priority"]))}</span>' if j.get("priority") else ""
+    if j.get("investigation"):
+        prio += f'<span class="pill act">investigating · {e(str(j["investigation"].get("terminal") or ""))}</span>'
     rows = [f'<div class="top"><span class="pill {tone}">{e(j["state"].replace("_", " "))}</span>{prio}'
             f'<h2>{e(title)}</h2></div>']
     m = re.match(r"(\d+(?:\.\d+)?)%", str(d.get("progress") or ""))

@@ -21,6 +21,7 @@
     ./deploy-bot.nix
     ./langrepack.nix
     ./langrepack-web.nix
+    ./langrepack-investigate.nix
     ./telegram-requests.nix
     ./herdr.nix
     ./postgres.nix

@@ -992,6 +992,50 @@ def cmd_nudge(a):
     return 0
 
 
+def cmd_investigating(a):
+    """Mark a job as under investigation by an agent in terminal tN (no state change), or clear the mark."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j:
+        print("no such job", file=sys.stderr)
+        return 2
+    if a.clear:
+        j.pop("investigation", None)
+        save(j, None, f"investigation ended{': ' + a.note if a.note else ''}")
+    elif a.terminal:
+        j["investigation"] = {"terminal": a.terminal, "started": int(time.time())}
+        save(j, None, f"investigation started in {a.terminal}{': ' + a.note if a.note else ''}")
+    else:
+        print("pass --terminal tN or --clear", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_requeue(a):
+    """Send a job in review back into the queue after a fix: need_rus (next donor), ready (merge again) or retag."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] != "review":
+        print("no such job in review", file=sys.stderr)
+        return 2
+    if a.state == "need_rus":
+        j.pop("choice", None)
+        if j.get("donor"):
+            return drop_donor(j, f"requeued: {a.why}")  # removes the donor torrent, so it doesn't sit seeding
+        save(j, "need_rus", f"requeued: {a.why}")
+    elif a.state == "ready":
+        files = (j.get("donor") or {}).get("files") or []
+        if not files or not all(os.path.exists(f) for f in files):
+            print("ready needs the donor's files on disk: " + (", ".join(f for f in files if not os.path.exists(f)) or "none recorded"), file=sys.stderr)
+            return 2
+        j["merges"] = []  # the crash-retry counter starts fresh
+        save(j, "ready", f"requeued: {a.why}")
+    else:  # retag
+        if j.get("donor"):
+            print("job has a donor: requeue it as ready or need_rus", file=sys.stderr)
+            return 2
+        save(j, "retag", f"requeued: {a.why}")
+    return 0
+
+
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
 # User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
 
@@ -1158,6 +1202,18 @@ def main():
     nu = sub.add_parser("nudge", help="ask the next tick to stop+start+reannounce a stuck donor torrent")
     nu.add_argument("id")
     nu.set_defaults(fn=cmd_nudge)
+    iv = sub.add_parser("investigating", help="mark a job as under investigation by an agent (card shows it), or clear it")
+    iv.add_argument("id")
+    iv.add_argument("note", nargs="?", help="what is being looked at, or with --clear the outcome")
+    iv.add_argument("--terminal", help="hc terminal of the investigating agent, e.g. t23")
+    iv.add_argument("--clear", action="store_true")
+    iv.set_defaults(fn=cmd_investigating)
+    rq = sub.add_parser("requeue", help="a job in review back into the queue after a fix")
+    rq.add_argument("id")
+    rq.add_argument("state", choices=["need_rus", "ready", "retag"],
+                    help="need_rus: drop the donor (torrent removed), search the next; ready: merge again (donor files on disk); retag: no donor")
+    rq.add_argument("why")
+    rq.set_defaults(fn=cmd_requeue)
     pr = sub.add_parser("priority", help="queue order: a higher priority gets donors and merges first; 0 clears")
     pr.add_argument("id", help="job id or id prefix (sets every matching job)")
     pr.add_argument("n", type=int, nargs="?", help="priority (default: next, above every other job)")
@@ -1169,7 +1225,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "unexempt", "nudge", "priority", "tick"):
+    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "requeue", "priority", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)

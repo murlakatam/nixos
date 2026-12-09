@@ -1,0 +1,87 @@
+# langrepack-investigate <job id> [note]: start a fresh Claude agent (auto mode) that investigates one langrepack
+# job, in a tab of the Herdr space "investigations" on mediabox (label herdr.space; the tab appears in any Herdr
+# app connected to mediabox, laptop or phone, and the agent runs with the laptop off). One at a time. Runs as eugene.
+export LC_ALL=C.UTF-8 # ${id:0:80} below counts characters like langrepack's Python does
+
+jobs=${LANGREPACK_JOBS:-/srv/media/Transmission/repack/jobs}
+logs=${LANGREPACK_LOGS:-/srv/media/Transmission/repack/logs}
+space=${LANGREPACK_INVESTIGATE_SPACE:?}
+briefs=$HOME/.cache/herdr/briefs
+
+id=${1:-}
+note=${2:-}
+if [[ -z $id || $id == */* || ! -f $jobs/$id.json ]]; then
+  echo "usage: langrepack-investigate <job id> [note]  (no such job: '$id')" >&2
+  exit 2
+fi
+job=$jobs/$id.json
+
+running=$(hc ls --json | jq -r '[.terminals[] | select(.state == "live" and ((.name // "") | startswith("investigate-")))][0] | select(.) | "\(.name) (\(.address))"')
+if [[ -n $running ]]; then
+  echo "an investigation is already running: $running; one at a time" >&2
+  exit 3
+fi
+
+slug=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-20 | sed -E 's/-+$//')
+name=investigate-${slug:-job}
+stem=${id:0:80} # langrepack's merge log dirs are <yyyymmdd-hhmmss>-<stem>
+mapfile -t dirs < <(find "$logs" -mindepth 1 -maxdepth 1 -type d -name "????????-??????-$stem" 2>/dev/null | sort)
+
+mkdir -p "$briefs"
+brief=$briefs/$(date +%F)--$name--brief.md
+{
+  cat <<EOF
+# Brief: investigate langrepack job $id
+
+You are a one-off investigation agent on mediabox, started by langrepack-investigate${note:+ with the note: "$note"}.
+Find out why this job is stuck or failed, and leave it either fixed and requeued, or with a clear question.
+
+## Context
+- Load the \`langrepack\` skill first (CLI, states, rules). Job file (read-only): $job
+  \`langrepack status --json | jq '.[] | select(.id == "$id")'\`
+- Its merge logs (job.log, report.json), oldest first:
+EOF
+  if ((${#dirs[@]})); then printf -- '  - %s\n' "${dirs[@]}"; else echo "  - none"; fi
+  cat <<EOF
+- Code: hosts/mediabox/langrepack/langrepack.py in ~/dotfiles/nixos (read it there; don't edit the main checkout).
+- Library files, donors and arr apps: the \`arr-tools\` skill (no sudo, no API keys).
+
+## Rules
+- Never print secrets (CLAUDE.md in ~/dotfiles/nixos): counts, lengths, booleans only.
+- Change the queue only through the langrepack CLI (exit 75 = busy: wait and retry). Never edit job JSON.
+- No deletes, except inside this job's own output folder /srv/media/Transmission/repack/out/$id/. Never touch
+  library files (Media/) or remove torrents yourself; \`langrepack requeue <id> need_rus\` removes the donor's.
+- No CPU-heavy work (merge, ffmpeg over whole files) during quiet hours, ~21:00 to 09:00: probe, read logs, and let
+  the timer do merges in its window.
+- A bug in langrepack.py belongs to the langrepack agent: send it your diagnosis and proposed patch with
+  \`hc send t1q "..."\`; don't push langrepack.py changes yourself.
+
+## Finish with exactly one of
+- Fixed: \`langrepack requeue $id need_rus|ready|retag "<why>"\` (or \`langrepack choose\` for a donor file).
+- A question only the user can answer: ask it here in this tab, short and phone-readable, and wait.
+- Not fixable now: say why in one paragraph here.
+Then clear the card's mark: \`langrepack investigating $id --clear "<one-line outcome>"\`, and end with a
+3-line summary here (the user reads it on the phone).
+EOF
+} >"$brief"
+
+# shellcheck disable=SC2016 # $1/$2 are for the inner zsh
+addr=$(hc run --bg --json --no-parent --keep --name "$name" --cwd "$HOME" --label "herdr.space=$space" -- \
+  zsh -lic 'claude --permission-mode auto --name "$1" "Read $2 and do it."; exec zsh -li' zsh "$name" "$brief" |
+  jq -r .address)
+if [[ -z $addr || $addr == null ]]; then
+  echo "hc run failed: no terminal started" >&2
+  exit 1
+fi
+
+for _ in $(seq 10); do # the timer may hold the queue lock for a few minutes during a merge
+  if langrepack investigating "$id" --terminal "$addr" "$note"; then
+    echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
+    exit 0
+  elif (($? != 75)); then
+    break
+  fi
+  sleep 30
+done
+echo "$name: $addr started, but the card could not be marked investigating" >&2
+exit 1

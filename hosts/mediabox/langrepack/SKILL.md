@@ -29,6 +29,10 @@ langrepack exempt <id> "why"      # exceptions list: never searched or merged (e
 langrepack unexempt <id> ["why"]  # off the exceptions list: back to its state before exempt
 langrepack nudge <id>             # donor_download: the next tick stops+starts+reannounces the donor torrent
 langrepack choose <id> <file>     # a job in review: pick the donor audio file by hand (-> ready)
+langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a fix: next donor (this one's torrent
+                                  # is removed) / merge again (donor files on disk) / retag (jobs with no donor)
+langrepack investigating <id> --terminal tN ["what"] | --clear ["outcome"]  # the card shows an agent is on it
+langrepack-investigate <id> ["note"]  # start an investigation agent for a job in a Herdr tab (one at a time)
 langrepack override <hours>       # the room is free: allow merges outside 09:00-20:00 for N hours; 0 cancels
 langrepack search "Title" --year Y [--alt 'Русское'] [--kind base|donor]  # ranked candidates, a human picks
 ```
