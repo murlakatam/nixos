@@ -904,6 +904,19 @@ def cmd_choose(a):
     return 0
 
 
+def cmd_exempt(a):
+    """The exceptions list: jobs in state 'exempt' are never searched or merged (e.g. a Belarusian film with no Russian dub)."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j:
+        print("no such job", file=sys.stderr)
+        return 2
+    if j["state"] in ("donor_download", "ready", "merging", "verified", "swapped"):
+        print(f"job is {j['state']}: let it finish or fail first", file=sys.stderr)
+        return 2
+    save(j, "exempt", a.why)
+    return 0
+
+
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
 # User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
 
@@ -1052,6 +1065,10 @@ def main():
     c.add_argument("id")
     c.add_argument("file")
     c.set_defaults(fn=cmd_choose)
+    x = sub.add_parser("exempt", help="put a job on the exceptions list: never searched or merged (state exempt)")
+    x.add_argument("id")
+    x.add_argument("why", help="reason, e.g. 'Belarusian film, no Russian dub exists (user)'")
+    x.set_defaults(fn=cmd_exempt)
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
     tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
     tk.set_defaults(fn=cmd_tick)
@@ -1059,7 +1076,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "step", "work", "choose", "tick"):
+    if a.cmd in ("enqueue", "step", "work", "choose", "exempt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)
