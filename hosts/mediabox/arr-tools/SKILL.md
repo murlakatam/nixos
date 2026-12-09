@@ -52,7 +52,8 @@ arr-tools radarr.queue.remove --id 123 [--id ...]   # drop stale queue items (e.
 
 ```sh
 arr-tools prowlarr.search --query "Puss in Boots 2011" [--indexer RuTracker] [--category 2000]
-                                       # [handle, title, size, seeders, leechers, files, indexer, categories, publishDate]
+                                       # [handle, protocol, title, size, seeders, leechers, files, indexer, categories, publishDate]
+                                       # usenet results (anibel) have handle null: listed only, not for transmission.add
 arr-tools transmission.add --release <handle>   # into /srv/media/Transmission/repack, started at 1 KB/s
 arr-tools transmission.files --id N             # poll until files appear (metadata), then:
 arr-tools transmission.select --id N --wanted 2,3 --unwanted 0,1

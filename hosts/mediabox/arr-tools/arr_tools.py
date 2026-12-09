@@ -480,10 +480,10 @@ def op_prowlarr_search(prowlarr, args):
         params["categories"] = cats
     out = []
     for r in prowlarr.get("search", **params):
-        if r.get("protocol") != "torrent":
-            continue
-        handle = prowlarr.remember({"title": r.get("title"), "magnet": r.get("magnetUrl"), "download": r.get("downloadUrl")})
-        out.append({"handle": handle, **pick(r, "title", "size", "seeders", "leechers", "grabs", "files",
+        handle = None  # only torrents can go to transmission.add; usenet results (anibel) are listed without one
+        if r.get("protocol") == "torrent":
+            handle = prowlarr.remember({"title": r.get("title"), "magnet": r.get("magnetUrl"), "download": r.get("downloadUrl")})
+        out.append({"handle": handle, **pick(r, "protocol", "title", "size", "seeders", "leechers", "grabs", "files",
                                              "indexer", "publishDate", "imdbId", "tmdbId"),
                     "categories": names(r.get("categories"))})
     return out
