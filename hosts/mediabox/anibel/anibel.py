@@ -1019,6 +1019,56 @@ def nz_search(q, season, ep):
     return out
 
 
+TVMAZE = "https://api.tvmaze.com"
+_nz_names = {}
+
+
+def nz_norm(s):
+    return " ".join(re.findall(r"\w+", (s or "").lower()))
+
+
+def nz_tvdb_names(tvdbid):
+    """TVDB id -> (its English title, [title + aliases]) from TVmaze (public, no key); (None, []) if unknown."""
+    with _nz_lock:
+        hit = _nz_names.get(tvdbid)
+        if hit and time.time() - hit[0] < NZ_CACHE:
+            return hit[1]
+    try:
+        show = json.loads(request(f"{TVMAZE}/lookup/shows?thetvdb={tvdbid}")[0])
+        akas = json.loads(request(f"{TVMAZE}/shows/{int(show['id'])}/akas")[0])
+        names = (show["name"], [show["name"]] + [a["name"] for a in akas if isinstance(a, dict) and a.get("name")])
+    except (ApiChanged, ValueError, KeyError, TypeError) as e:
+        print(f"tvmaze: tvdb {tvdbid}: {e}", file=sys.stderr, flush=True)
+        names = (None, [])
+    with _nz_lock:
+        _nz_names[tvdbid] = (time.time(), names)
+    return names
+
+
+def nz_by_tvdb(tvdbid, season, ep):
+    """Sonarr's search by TVDB id: anibel titles whose name (season suffix stripped) equals the show's title or
+    an alias (anime are usually under their romaji title on anibel, e.g. Nige Jouzu no Wakagimi = The Elusive
+    Samurai). Releases are named after the TVDB title, so Sonarr maps them without its own alias lookup."""
+    canon, names = nz_tvdb_names(tvdbid)
+    if not names:
+        return None
+    want = {nz_norm(n) for n in names} - {""}
+    seen, out = set(), []
+    for n in names:
+        for hit in search(n, 20):
+            if hit["slug"] in seen or hit["kind"] != "series" or not hit["dubEpisodes"]:
+                continue
+            seen.add(hit["slug"])
+            t = hit["title"]
+            if not any(nz_norm(nz_name_season(c, hit["slug"])[0]) in want for c in [t.get("en"), t.get("be"), t.get("ru"), *(t.get("alt") or [])] if c):
+                continue
+            info = nz_title(hit["slug"])
+            if not info or (season is not None and info["season"] != season):
+                continue
+            out += [{**nz_release(hit["slug"], {**info, "name": canon}, e), "tvdbid": tvdbid} for e in info["dubbed"] if ep is None or e == ep]
+    return out
+
+
 def nz_recent():
     reply = gql("query($n:Int!){getUpdatesList(offset:0,limit:$n,type:DUB){docs{slug mediaType contentType num released}}}", n=NZ_RSS)
     if reply.get("errors"):
@@ -1036,7 +1086,7 @@ def nz_recent():
 
 def nz_caps():
     return ('<?xml version="1.0" encoding="UTF-8"?><caps><server title="anibel"/><limits max="100" default="100"/>'
-            '<searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/>'
+            '<searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep,tvdbid"/>'
             '<movie-search available="no" supportedParams="q"/></searching>'
             f'<categories><category id="{NZ_CAT}" name="TV"/></categories></caps>')
 
@@ -1047,11 +1097,12 @@ def nz_feed(items, base):
     rows = []
     for it in items:
         link = f"{base}/api?t=get&id={urllib.parse.quote(it['id'], safe='')}"
+        tvdb = f"<newznab:attr name=\"tvdbid\" value=\"{it['tvdbid']}\"/>" if it.get("tvdbid") else ""
         rows.append(
             f"<item><title>{escape(it['title'])}</title><guid isPermaLink=\"false\">anibel-{escape(it['id'])}</guid>"
             f"<link>{escape(link)}</link><pubDate>{formatdate(it.get('date') or time.time())}</pubDate>"
             f"<enclosure url={quoteattr(link)} length=\"{it['size']}\" type=\"application/x-nzb\"/>"
-            f"<newznab:attr name=\"category\" value=\"{NZ_CAT}\"/><newznab:attr name=\"size\" value=\"{it['size']}\"/></item>")
+            f"<newznab:attr name=\"category\" value=\"{NZ_CAT}\"/><newznab:attr name=\"size\" value=\"{it['size']}\"/>{tvdb}</item>")
     return ('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
             f'<channel><title>anibel</title><newznab:response offset="0" total="{len(items)}"/>{"".join(rows)}</channel></rss>')
 
@@ -1111,7 +1162,10 @@ def serve_newznab(port):
                 q = qs.get("q", "").strip()
                 season = int(qs["season"]) if qs.get("season", "").isdigit() else None
                 ep = int(qs["ep"]) if qs.get("ep", "").isdigit() else None
-                items = nz_search(q, season, ep) if q else nz_recent()
+                tvdbid = int(qs["tvdbid"]) if qs.get("tvdbid", "").isdigit() else None
+                items = nz_by_tvdb(tvdbid, season, ep) if tvdbid else None
+                if items is None:  # no TVDB id, or TVmaze doesn't know it: by title (Sonarr sends q too), else RSS
+                    items = nz_search(q, season, ep) if q else [] if tvdbid else nz_recent()
                 off, lim = int(qs.get("offset") or 0), min(int(qs.get("limit") or 100), 100)
                 self.reply(200, nz_feed(items[off:off + lim], base))
             except NotFound as e:

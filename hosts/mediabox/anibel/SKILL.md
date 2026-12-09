@@ -80,7 +80,9 @@ changed or the site is down). On 3, report the message to the user; don't work a
 `anibel-newznab.service` serves anibel as a Newznab feed on 127.0.0.1:9697: Prowlarr indexer `anibel`
 (declared in declarr.nix), pushed to Sonarr. One release per dubbed episode, e.g.
 `Fallout.S02E01.1080p.WEB-DL.AAC.H.264-anibel` (season from the title: "2 season", "3rd Season"; else 1;
-size estimated from the stream bitrate). Series only. App profile `anibel`: automatic and interactive search,
+size estimated from the stream bitrate). Searches by TVDB id use the show's title + aliases from TVmaze, so
+anime under a romaji title on anibel are found (Nige Jouzu no Wakagimi = The Elusive Samurai); those releases
+are named after the TVDB title. Series only. App profile `anibel`: automatic and interactive search,
 no RSS. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
 missing episode that anibel has dubbed gets it from anibel. Profiles never upgrade, so existing files stay.
 
