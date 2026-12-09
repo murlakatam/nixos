@@ -856,9 +856,33 @@ def op_sonarr_add_series(sonarr, args):
             "monitored": True, "seasonFolder": True,
             "addOptions": {"monitor": monitor, "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}}
     s = sonarr.post("series", body)
-    if monitor == "none" and not s.get("monitored"):  # Sonarr unmonitors the series itself for monitor=none
-        s = {**s, **pick(set_series_monitored(sonarr, s["id"], True), "monitored")}
-    return series_view(s, {v: k for k, v in profiles.items()})
+    note = {}
+    if monitor == "none":
+        # Sonarr applies monitor=none (series monitored=false too) when its first RefreshSeries of the
+        # new series finishes, seconds after this POST; a PUT before that is undone. Wait, then re-monitor.
+        if not wait_series_refresh(sonarr, s["id"]):
+            note = {"note": f"Sonarr's first refresh took over {ADD_WAIT} s; check sonarr.series and run "
+                            "sonarr.series.monitor --monitored true if it shows false"}
+        if not sonarr.get(f"series/{s['id']}").get("monitored"):
+            set_series_monitored(sonarr, s["id"], True)
+        s = {**s, **pick(sonarr.get(f"series/{s['id']}"), "monitored")}
+    return {**series_view(s, {v: k for k, v in profiles.items()}), **note}
+
+
+ADD_WAIT = 60  # s; a new series' first RefreshSeries (TVDB fetch + disk scan)
+
+
+def wait_series_refresh(sonarr, sid):
+    """True once a RefreshSeries command for this series has finished."""
+    deadline = time.time() + ADD_WAIT
+    while time.time() < deadline:
+        for c in sonarr.get("command") or []:
+            b = c.get("body") or {}
+            if c.get("name") == "RefreshSeries" and (sid in (b.get("seriesIds") or []) or b.get("seriesId") == sid) \
+                    and c.get("status") in ("completed", "failed", "aborted", "cancelled"):
+                return True
+        time.sleep(2)
+    return False
 
 
 def op_sonarr_episodes(sonarr, args):

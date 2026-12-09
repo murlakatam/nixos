@@ -95,7 +95,8 @@ arr-tools sonarr.lookup --term "Little Disasters"   # TVDB via Sonarr: title, ye
 arr-tools sonarr.add-series --tvdb <tvdbId> --profile "HD - 720p/1080p" --root "/srv/media/Media/TV Shows/Regular"
                                        # monitored, season folders, NO search; a wrong profile/root lists the valid ones
                                        # --monitor none: series monitored, no episodes (nothing grabbed until you
-                                       # monitor some with sonarr.episodes.monitor); default all
+                                       # monitor some with sonarr.episodes.monitor); default all. With none it waits
+                                       # (up to 60 s) for Sonarr's first refresh; a "note" in the answer = check again
 arr-tools sonarr.episodes --series 12  # id, seasonNumber, episodeNumber, title, hasFile, monitored
 arr-tools sonarr.episodes.monitor --series 12 --episode S01E01 --episode S01E02E03 --monitored true|false
                                        # only those episodes; refuses any not in that series
