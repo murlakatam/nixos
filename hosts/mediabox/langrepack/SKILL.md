@@ -25,6 +25,8 @@ langrepack status --json          # everything (history, donor, priority, ...); 
 langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y --alt 'Русское'] [--lang bel]
 langrepack enqueue-series "/srv/media/Media/TV Shows/Kids/X (2012)" [--lang bel [--force-lang]]   # one job per episode; episodes wait in need_rus for season donors (slice 5c)
 langrepack map "X" 1 --torrent N | --files list.txt   # dry run: which season-pack file serves which episode
+langrepack recheck-bel            # search baravik now for every rus_only film (the timer does it weekly; hits -> bel_found)
+langrepack alt <id> "English Title"   # extra search title (baravik lists English titles; Russian-named jobs need one)
 langrepack priority <id|prefix>   # put it next: above every other job
 langrepack priority <id|prefix> N # explicit priority (higher first); 0 clears it
 langrepack exempt <id> "why"      # exceptions list: never searched or merged (e.g. no Russian dub exists)
@@ -59,5 +61,7 @@ merge takes. A prefix sets every job whose id starts with it (later: a whole ser
 | `review` | no donor worked, or the merge failed sync/verify: needs a human (see the last note, repack/logs). An episode in review keeps its season pack seeding until it is resolved | you/user: `choose`, `exempt`, or ask the user |
 | `exempt` | on the exceptions list, never touched | `exempt` (by the user's decision) |
 | `rus_only` / `confirm_lang` | Russian, no Belarusian (waits for a baravik release) / languages untagged: not langrepack's job as is | ask the user (an untagged track that is Belarusian needs `enqueue --lang bel`; an existing job id is refused) |
+| `bel_found` | the weekly baravik re-check found a Belarusian release of a rus_only film | timer downloads it in full (max 3 downloads at once) |
+| `base_download` | the baravik release is downloading; it becomes the new base, the library file gives the Russian track | timer; after the swap the baravik torrent seeds 30 days, then is removed |
 
 Ask the user before exempting a job or choosing a donor file: those are their calls.

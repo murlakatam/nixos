@@ -648,7 +648,7 @@ def cmd_status(a):
         print(json.dumps(jobs, ensure_ascii=False, indent=2))
         return 0
     for j in jobs:
-        d = j.get("donor") or {}
+        d = j.get("donor") or j.get("bel_base") or {}
         extra = f" torrent {d.get('torrent')} {d.get('progress', '')}" if d else ""
         print(f"{j['state']:15} {j['id'][:60]:60}{extra}  {j['history'][-1]['note'][:80]}")
     for j in load_season_donors():
@@ -764,7 +764,12 @@ def find_torrent(d):
     return t, None
 
 
-def drop_donor(j, why):
+def drop_donor(j, why, slot="donor"):
+    if slot == "bel_base":  # the baravik rip: try the next hit from the weekly re-check
+        t, err = find_torrent(j["bel_base"])
+        if t:
+            _, err = arr("transmission.remove", "--id", str(t["id"]))
+        return save(j, "bel_found", f"{why}; " + (f"removed torrent {t['id']}" if t and not err else f"torrent not removed ({err or 'not found'})"))
     if j.get("donor_key"):  # an episode: the season pack is shared, leave it
         return save(j, "review", f"{why}; season donor kept for the other episodes")
     t, err = find_torrent(j["donor"])
@@ -774,13 +779,13 @@ def drop_donor(j, why):
     save(j, "need_rus", f"{why}; {what}")
 
 
-def check_download(j):
-    d = j["donor"]
+def check_download(j, slot="donor"):
+    d = j[slot]
     t, err = find_torrent(d)
     if err:
         return save(j, None, f"transmission.list failed, retry next tick: {err}")
     if t is None:
-        return save(j, "need_rus", f"torrent {d.get('name') or d['torrent']} gone")
+        return save(j, "need_rus" if slot == "donor" else "bel_found", f"torrent {d.get('name') or d['torrent']} gone")
     tid = str(t["id"])
     age = (time.time() - d["added"]) / 86400
     if d["selected"] is None:
@@ -789,10 +794,15 @@ def check_download(j):
             return save(j, None, f"files failed: {err}")
         files = r.get("files") or []
         if not files:
-            return drop_donor(j, "no metadata") if age > NO_META_DAYS else None
+            return drop_donor(j, "no metadata", slot) if age > NO_META_DAYS else None
         if any(re.search(r"(^|/)(VIDEO_TS|BDMV)/", f["name"]) for f in files):
-            return drop_donor(j, "disc image (VIDEO_TS/BDMV): no single file holds the film")
-        if "eps" in j:
+            return drop_donor(j, "disc image (VIDEO_TS/BDMV): no single file holds the film", slot)
+        if slot == "bel_base":
+            vids = [f for f in files if f["name"].lower().endswith(VIDEO_EXT) and not re.search(r"(^|/)sample", f["name"], re.I)]
+            if not vids:
+                return drop_donor(j, "no video file in the baravik release", slot)
+            want = [max(vids, key=lambda f: f["length"])]
+        elif "eps" in j:
             m, problems = map_season([f["name"] for f in files], j["season"], j["eps"])
             if problems:
                 return drop_donor(j, "pack doesn't fit the season: " + "; ".join(problems))
@@ -815,9 +825,12 @@ def check_download(j):
         d["files"] = [os.path.join(d["downloadDir"], n) for n in d["selected"]]
         if "eps" in j:
             return season_ready(j)
+        if slot == "bel_base":
+            d["done"] = int(time.time())  # the month of seeding counts from here
+            return save(j, "ready", f"baravik base complete: {os.path.basename(d['files'][0])}")
         return save(j, "ready", f"donor complete: {len(d['files'])} files")
     if age > STALL_DAYS:
-        return drop_donor(j, f"stalled at {d['progress']} after {STALL_DAYS} days")
+        return drop_donor(j, f"stalled at {d['progress']} after {STALL_DAYS} days", slot)
     now = time.time()
     asked = d.pop("nudge_now", False)  # `langrepack nudge`: the user asked (the web page has no arr-tools access)
     stuck = t["leftUntilDone"] == d.get("left") and now - d["left_since"] > NUDGE_AFTER
@@ -857,7 +870,7 @@ def load_season_donors():
 
 def in_flight():
     """Donor torrents downloading: films one each, a season pack once for all its episodes."""
-    return sum(x["state"] == "donor_download" for x in load_jobs() + load_season_donors())
+    return sum(x["state"] in ("donor_download", "base_download") for x in load_jobs() + load_season_donors())
 
 
 def season_ready(sd):
@@ -879,9 +892,15 @@ def step_jobs(ids):
     for j in jobs:
         if j["state"] == "donor_download":
             check_download(j)
+    for j in jobs:
+        if j["state"] == "base_download":
+            check_download(j, "bel_base")
     for sd in load_season_donors():
         if sd["state"] == "donor_download":
             check_download(sd)
+    for j in jobs:
+        if j["state"] == "bel_found" and in_flight() < MAX_IN_FLIGHT:
+            next_base(j)
     for j in jobs:
         if j["state"] == "need_rus" and "episode" not in j and in_flight() < MAX_IN_FLIGHT:
             next_donor(j)
@@ -986,7 +1005,13 @@ def work_one(j):
             return save(j, "done", "order and flags already right")
         retag(p, out)
         return swap(j, out, st)
-    if j.get("choice"):
+    base, base_lang = j["path"], j.get("lang")
+    if j.get("bel_base"):
+        base, base_lang = j["bel_base"]["files"][0], "bel"  # every baravik rip is Belarusian (untagged tracks too)
+        pick, why = pick_library_rus(j, probe(base))
+        if not pick:
+            return save(j, "review", why)
+    elif j.get("choice"):
         pick = (j["choice"], [0], ["rus"])
     else:
         pick, why = pick_donor(j)
@@ -1002,10 +1027,12 @@ def work_one(j):
         log(f"rewrap {pick[0]} -> {donor}: exit {w.returncode}\n{w.stdout.decode(errors='replace')[-1000:]}")
         if w.returncode > 1:  # 1 = warnings only (e.g. skipped invalid frames); the sync check judges the result
             return save(j, "review", f"rewrap of {os.path.basename(pick[0])} failed (mkvmerge exit {w.returncode})")
-    a = argparse.Namespace(base=j["path"], donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
+    bel = bool(j.get("bel_base"))
+    a = argparse.Namespace(base=base, donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
                            donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
-                           window=30 if "episode" in j else 60, dry_run=False, base_lang=j.get("lang"),
-                           base_lang_force=j.get("lang_force", False), base_track_langs=j.get("track_langs"))
+                           window=30 if "episode" in j else 60, dry_run=False, base_lang=base_lang,
+                           base_lang_force=False if bel else j.get("lang_force", False),
+                           base_track_langs=None if bel else j.get("track_langs"))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
@@ -1015,6 +1042,8 @@ def work_one(j):
     if rc == 0:
         save(j, "verified", "merged and verified")
         return swap(j, out, st)
+    if rc == 3 and bel:
+        return save(j, "review", "baravik base and library file don't sync (different cut?); base kept seeding")
     if rc == 3:
         return drop_donor(j, "no confident sync with this donor")
     if rc == 5 and sum(m["exit"] == 5 for m in j["merges"]) < MAX_CRASHES:
@@ -1291,6 +1320,106 @@ def cmd_map(a):
     return 0 if not problems else 3
 
 
+# --- belarusian later (slice 5d): rus_only titles are searched on baravik weekly; a hit becomes the new base and the
+# library file is the Russian donor (design 3.9). Films here; seasons in the next commit.
+
+RECHECK_DAYS = 7
+BASE_SEED_DAYS = 30  # user rule: baravik torrents seed a month
+
+
+def bel_hits(j):
+    """Baravik releases for a rus_only film, best first: title named, year within 1, alive."""
+    res, errs, names = [], [], [j["title"]] + j.get("alt", [])
+    for t in names:
+        r, err = arr("prowlarr.search", "--query", f"{t} {j['year'] or ''}".strip(), "--indexer", INDEXERS["base"])
+        if err:
+            errs.append(err)
+            continue
+        for c in r:
+            if not any(norm(n) in norm(c["title"]) for n in names):
+                continue
+            sc, flags = score("base", c, j["year"])
+            if sc is not None and "dead" not in flags and "cut" not in flags and all(c["title"] != x["title"] for x in res):
+                res.append({"title": c["title"], "handle": c["handle"], "score": round(sc, 1), "size": c.get("size")})
+    return sorted(res, key=lambda x: -x["score"]), errs
+
+
+def recheck_bel(force=False):
+    """Weekly: every rus_only film gets a baravik search; hits move it to bel_found (network only, any hour)."""
+    stamp = os.path.join(JOBS, ".rechecked")
+    try:
+        with open(stamp) as f:
+            if not force and time.time() - float(f.read().strip()) < RECHECK_DAYS * 86400:
+                return
+    except (OSError, ValueError):
+        pass
+    found, failed = 0, 0
+    for j in ordered(load_jobs()):
+        if j["state"] != "rus_only" or j.get("episode") is not None:
+            continue
+        hits, errs = bel_hits(j)
+        hits = [h for h in hits if h["title"] not in j.get("base_tried", [])]
+        if errs and not hits:
+            failed += 1
+            continue
+        j["rechecked"] = int(time.time())
+        if hits:
+            j["bel_hits"] = hits
+            save(j, "bel_found", f"baravik has it: {hits[0]['title'][:90]}")
+            found += 1
+    print(f"recheck-bel: {found} found, {failed} searches failed")
+    if not failed:
+        with open(stamp, "w") as f:
+            f.write(str(int(time.time())))
+
+
+def next_base(j):
+    """bel_found: add the best untried baravik release; it downloads in full (it becomes the base)."""
+    tried = j.setdefault("base_tried", [])
+    hit = next((h for h in j.get("bel_hits", []) if h["title"] not in tried), None)
+    if not hit:
+        return save(j, "rus_only", f"no usable baravik release left (tried {len(tried)}); next weekly re-check")
+    added, err = arr("transmission.add", "--release", hit["handle"])
+    if err:
+        return save(j, None, f"add failed, retry next step: {err}")
+    tried.append(hit["title"])
+    j["bel_base"] = {"title": hit["title"], "score": hit["score"], "torrent": added["id"], "name": added.get("name"),
+                     "added": int(time.time()), "selected": None}
+    save(j, "base_download", f"added baravik torrent {added['id']}")
+
+
+def pick_library_rus(j, base_p):
+    """The Russian (and English, if the baravik rip lacks it) tracks of the current library file, which is the donor now.
+    One rus track: the default-flagged one, else the first (the one the family has been watching)."""
+    lp = apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False), j.get("track_langs"))
+    la = audio(lp)
+    rus = [i for i, x in enumerate(la) if x["language"] == "rus"]
+    if not rus:
+        return None, "library file has no Russian track any more"
+    pick = [next((i for i in rus if la[i]["default"]), rus[0])]
+    eng = [i for i, x in enumerate(la) if x["language"] == "eng"]
+    if eng and not any(x["language"] == "eng" for x in audio(base_p)):
+        pick.append(eng[0])
+    return (j["path"], pick, [la[i]["language"] for i in pick]), None
+
+
+def cmd_alt(a):
+    """Another search title for a job (e.g. the English title of a Russian-named film: baravik lists English titles)."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j:
+        print("no such job", file=sys.stderr)
+        return 2
+    if a.title not in j.setdefault("alt", []):
+        j["alt"].append(a.title)
+    save(j, None, f"search title added: {a.title}")
+    return 0
+
+
+def cmd_recheck_bel(a):
+    recheck_bel(force=True)
+    return 0
+
+
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
 # User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
 
@@ -1328,6 +1457,19 @@ def cmd_override(a):
 
 def cleanup():
     jobs = load_jobs()
+    for j in jobs:
+        if j["state"] == "swapped" and j.get("bel_base"):
+            save(j, "done", f"repacked on the baravik base; its torrent seeds {BASE_SEED_DAYS} days")
+        b = j.get("bel_base") or {}
+        if j["state"] == "done" and b.get("done") and not b.get("removed") and time.time() - b["done"] > BASE_SEED_DAYS * 86400:
+            t, err = find_torrent(b)
+            if t and not err:
+                _, err = arr("transmission.remove", "--id", str(t["id"]))
+            if err:
+                print(f"{j['id']}: baravik base not removed, retry next tick: {err}", file=sys.stderr)
+            else:
+                b["removed"] = int(time.time())
+                save(j, None, f"baravik base seeded {BASE_SEED_DAYS} days; torrent removed")
     for j in jobs:
         if j["state"] == "swapped" and j.get("donor_key"):
             save(j, "done", "repacked; the season donor stays until every episode is done")
@@ -1392,6 +1534,7 @@ TICK_BUDGET = 10 * 60  # seconds of CPU work a tick may start new units in
 
 def cmd_tick(a):
     resume_orphans()
+    recheck_bel()
     step_jobs(None)
     cleanup()
     # work through ready units until the budget is spent (a 26-episode season would take 6.5 h at one per tick);
@@ -1505,6 +1648,12 @@ def main():
     src.add_argument("--torrent", type=int, help="a torrent already in Transmission")
     src.add_argument("--files", help="a text file with one file name per line")
     mp.set_defaults(fn=cmd_map)
+    al = sub.add_parser("alt", help="add a search title to a job (baravik lists English titles)")
+    al.add_argument("id")
+    al.add_argument("title")
+    al.set_defaults(fn=cmd_alt)
+    rb = sub.add_parser("recheck-bel", help="search baravik now for every rus_only film (the timer does it weekly)")
+    rb.set_defaults(fn=cmd_recheck_bel)
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
     tk.add_argument("--window", choices=["daytime", "always"], default="daytime", help="daytime = 09:00-20:00 local")
     tk.set_defaults(fn=cmd_tick)
@@ -1512,7 +1661,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "requeue", "priority", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "exempt", "unexempt", "nudge", "investigating", "requeue", "priority", "recheck-bel", "alt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)
