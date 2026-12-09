@@ -668,9 +668,10 @@ def pack_fits(title, names, season):
     an unfinished season ('Серии: 1-12 из 20', 'E12 of 24'). The file map after the metadata is the real check."""
     if not any(norm(n) in norm(title) for n in names):
         return False
-    m = (re.search(r"(?:Сезон[ыа]?|Season)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?", title, re.I)
-         or re.search(r"\b0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?\s*сезон", title, re.I)
-         or re.search(r"\bS(\d{2})(?:\s*-\s*S?(\d{2}))?\b", title))
+    m = next(filter(None, (re.search(rx, title, re.I) for rx in (
+        r"(?:Сезон[ыа]?|Season)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?",
+        r"\b0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?\s*сезон",
+        r"\bS(\d{2})(?:\s*-\s*S?(\d{2}))?\b"))), None)
     if m:
         lo = int(m.group(1))
         hi = int(m.group(2) or lo)
