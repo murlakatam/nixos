@@ -134,6 +134,22 @@
     };
   };
   baravikScore = 1000; # beats HEVC (+100): a Belarusian release wins within the same quality group
+  # anibel.net releases (Belarusian dub; anibel-newznab names them "...-anibel"): same rank as Baravik.
+  anibelFormat = {
+    Anibel = {
+      includeCustomFormatWhenRenaming = false;
+      specifications = [
+        {
+          name = "anibel";
+          implementation = "ReleaseTitleSpecification";
+          negate = false;
+          required = false;
+          fields.value = "(?i)-anibel$";
+        }
+      ];
+    };
+  };
+  anibelScore = 1000;
   # All six quality profiles, declared in full through qualityProfilePatch (fork): matched by NAME and
   # PUT to the existing id, so ids stay stable (movies/series reference qualityProfileId, Searcharr the
   # name) and nothing is ever deleted. The plain `qualityProfile` key is NOT used: it runs the profilarr
@@ -237,7 +253,7 @@
     cutoffFormatScore = 0;
     minUpgradeFormatScore = 1;
   };
-  # Prefer HEVC/x265 (and, with baravik on, Baravik releases) within a tier only in the family profile.
+  # Prefer HEVC/x265 (and Belarusian: Baravik with baravik on, Anibel) within a tier only in the family profile.
   mkProfiles = table: extra: profiles:
     lib.mapAttrs (name: p: let
       family = name == "HD - 720p/1080p";
@@ -253,6 +269,10 @@
             HEVC =
               if family
               then 100
+              else 0;
+            Anibel =
+              if family
+              then anibelScore
               else 0;
           }
           // lib.optionalAttrs baravik.enable {
@@ -357,7 +377,7 @@
       };
       config.host.apiKey = sec "arr-radarr-apikey";
       qualityDefinition = radarrSizes;
-      customFormatSet = hevcFormat // baravikFormat;
+      customFormatSet = hevcFormat // baravikFormat // anibelFormat;
       qualityProfilePatch = radarrProfiles;
       downloadClient = transmission {movieImportedCategory = "radarr";};
       rootFolder = [
@@ -391,7 +411,7 @@
       # needs S01E01 in the name, and a download named "Show 1.avi" otherwise keeps that name.
       config.naming.renameEpisodes = true;
       qualityDefinition = sonarrSizes;
-      customFormatSet = hevcFormat // baravikFormat;
+      customFormatSet = hevcFormat // baravikFormat // anibelFormat;
       qualityProfilePatch = sonarrProfiles;
       downloadClient =
         transmission {tvImportedCategory = "sonarr";}
@@ -440,10 +460,11 @@
       downloadClient = {};
       appProfile = {
         Standard = {};
-        # anibel (anibel.nix): interactive search only (a grab from the Sonarr UI works); no RSS or automatic grabs.
+        # anibel (anibel.nix): automatic + interactive search (a monitored, missing episode is grabbed from anibel
+        # when it has the dub; custom format Anibel ranks it like Baravik). No RSS: its feed is just the latest dubs.
         anibel = {
           enableRss = false;
-          enableAutomaticSearch = false;
+          enableAutomaticSearch = true;
           enableInteractiveSearch = true;
         };
       };
