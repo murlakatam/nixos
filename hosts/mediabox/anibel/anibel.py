@@ -1021,12 +1021,41 @@ _nz_cache = {}
 _nz_lock = threading.Lock()
 
 
-def nz_name_season(title_en, slug):
-    """'Fallout 2 season' -> ('Fallout', 2); 'Kusuriya no Hitorigoto 3rd Season' -> (.., 3); else (title, 1)."""
-    name = (title_en or slug).strip()
+# A bare trailing season: 'One Punch Man 2', 'Overlord II'. Not 'Mob Psycho 100' (2-30 only), 'Spy x Family
+# Part 2' (TVDB: same season), 'Kaiju No. 8'. V and X are left out (titles, not numerals, as often as not).
+BARE_SEASON = re.compile(r"^(.*?\S)[\s:-]+(?:(\d{1,2})|(II|III|IV|VI|VII|VIII|IX))\s*$")
+NOT_SEASON = re.compile(r"(?:\bpart|\bvol\.?|\bno\.?|\bmovie|\bepisode|\bep\.?|#)$", re.I)
+PART = re.compile(r"\bpart[\s-]+\d+\s*$", re.I)
+ROMAN = {"II": 2, "III": 3, "IV": 4, "VI": 6, "VII": 7, "VIII": 8, "IX": 9}
+
+
+def _season_of(name):
+    """name -> (name without its season suffix, season) or None."""
     m = SEASON.match(name)
     if m:
         return m.group(1).strip(), int(m.group(2) or m.group(3))
+    m = BARE_SEASON.match(name)
+    if m and not NOT_SEASON.search(m.group(1)):
+        n = int(m.group(2)) if m.group(2) else ROMAN[m.group(3)]
+        if 2 <= n <= 30:
+            return m.group(1).strip(" :-"), n
+    return None
+
+
+def nz_name_season(title_en, slug, alts=()):
+    """'Fallout 2 season' -> ('Fallout', 2); 'Kusuriya no Hitorigoto 3rd Season' -> (.., 3); 'One Punch Man 2' ->
+    ('One Punch Man', 2). Else the first alt title that names a season ('Kaguya-sama: Love is War Season 2'),
+    keeping the English name; else (title, 1). 'Part 2' stays season 1, alts unasked (TVDB: same season)."""
+    name = (title_en or slug).strip()
+    hit = _season_of(name)
+    if hit:
+        return hit
+    if PART.search(name):
+        return name, 1
+    for alt in alts or ():
+        hit = _season_of(str(alt).strip())
+        if hit:
+            return name, hit[1]
     return name, 1
 
 
@@ -1059,7 +1088,9 @@ def nz_title(slug):
         if eps:
             src = source_of(next(e for e in dub if e["episode"] == eps[0]), slug)
             d = details(src)
-            name, season = nz_name_season((m.get("title") or {}).get("en"), slug)
+            t = m.get("title") or {}
+            # be/ru too: 'Магічная бітва 3' is the only place Jujutsu Kaisen: Shimetsu Kaiyuu says season 3
+            name, season = nz_name_season(t.get("en"), slug, [*(t.get("alt") or []), t.get("be") or "", t.get("ru") or ""])
             height = int(d["video"].split("x")[1]) if d.get("video") else 0
             codec = "H.264"  # anibel's HLS
             if not height and src["host"] == "drive":  # Drive: anibel gives no resolution; Sonarr needs one
