@@ -617,6 +617,8 @@ def load_jobs(ids=None):
         return []
     names = sorted(n[:-5] for n in os.listdir(JOBS) if n.endswith(".json"))
     out = []
+    # a season donor by id (alt, requeue): donors/<key> or bases/<key>
+    names += [i for i in ids or [] if re.fullmatch(r"(donors|bases)/[^/]+", i) and os.path.exists(job_path(i))]
     for n in names:
         if not ids or n in ids:
             with open(job_path(n), encoding="utf-8") as f:
@@ -715,7 +717,8 @@ def pack_fits(title, names, season, strict=False):
     m = next(filter(None, (re.search(rx, title, re.I) for rx in (
         r"(?:Сезон[ыа]?|Season)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?",
         r"\b0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?\s*сезон",
-        r"\bS(\d{2})(?:\s*-\s*S?(\d{2}))?\b"))), None)
+        r"\bS(\d{2})(?:\s*-\s*S?(\d{2}))?\b",
+        r"\bS(\d{1,2})(?:-S?(\d{1,2}))?E\d"))), None)  # RuTracker's 'S3E1-3 of 3'
     if m:
         lo = int(m.group(1))
         hi = int(m.group(2) or lo)
@@ -724,7 +727,7 @@ def pack_fits(title, names, season, strict=False):
     elif season != 1 or strict:
         return False  # no season in the title: likely the first or a whole-series pack; only trust it for season 1
         # (strict: baravik names series packs S01.., so a title without one is a film or special)
-    for rx in (r"Серии\s*:?\s*\d+\s*[-–]\s*(\d+)\s*из\s*(\d+)", r"\bE(?:\d+-)?(\d+)(?:\+\d+)?\s*of\s*(\d+)"):
+    for rx in (r"Серии\s*:?\s*\d+\s*[-–]\s*(\d+)\s*из\s*(\d+)", r"(?:\b|(?<=\d))E(?:\d+-)?(\d+)(?:\+\d+)?\s*of\s*(\d+)"):
         m = re.search(rx, title, re.I)
         if m and int(m.group(1)) < int(m.group(2)):
             return False
