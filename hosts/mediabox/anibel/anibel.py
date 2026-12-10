@@ -1030,6 +1030,19 @@ def nz_name_season(title_en, slug):
     return name, 1
 
 
+def drive_video(file_id):
+    """(height, codec) of a Drive file's video, from its header: ffprobe reads the first MBs over HTTP, not
+    the whole file. (0, None) if that fails. Runs in anibel-newznab (sandboxed), not as the caller."""
+    try:
+        r = subprocess.run([FFPROBE, "-v", "error", "-rw_timeout", "20000000", "-user_agent", UA, "-select_streams", "v:0",
+                            "-show_entries", "stream=codec_name,height", "-of", "json", DRIVE_DOWNLOAD.format(file_id)],
+                           capture_output=True, text=True, timeout=60)
+        s = (json.loads(r.stdout or "{}").get("streams") or [{}])[0]
+        return int(s.get("height") or 0), s.get("codec_name")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0, None
+
+
 def nz_title(slug):
     """slug -> {name, season, dubbed: [int episode], res, size} (cached)."""
     with _nz_lock:
@@ -1044,15 +1057,20 @@ def nz_title(slug):
         eps = sorted({int(e["episode"]) for e in dub if isinstance(e.get("episode"), (int, float)) and e["episode"] == int(e["episode"])})
         info = None
         if eps:
-            d = details(source_of(next(e for e in dub if e["episode"] == eps[0]), slug))
+            src = source_of(next(e for e in dub if e["episode"] == eps[0]), slug)
+            d = details(src)
             name, season = nz_name_season((m.get("title") or {}).get("en"), slug)
             height = int(d["video"].split("x")[1]) if d.get("video") else 0
+            codec = "H.264"  # anibel's HLS
+            if not height and src["host"] == "drive":  # Drive: anibel gives no resolution; Sonarr needs one
+                height, vcodec = drive_video(src["id"])
+                codec = "HEVC" if vcodec == "hevc" else codec
             m_res = re.search(r"\b(2160|1080|720|576|480)p\b", d.get("sourceName") or "")
             height = height or (int(m_res.group(1)) if m_res else 0)
             res = "2160p" if height >= 2000 else "1080p" if height >= 1000 else "720p" if height >= 700 else "480p"
             extra = 128_000 * max(len(d.get("audio") or [1]) - 1, 0)  # each further audio track, roughly
             size = d.get("size") or int((d.get("duration") or 1440) * ((d.get("bandwidth") or 1_500_000) + extra) / 8)
-            info = {"name": name, "season": season, "dubbed": eps, "res": res, "size": size}
+            info = {"name": name, "season": season, "dubbed": eps, "res": res, "codec": codec, "size": size}
     with _nz_lock:
         _nz_cache[slug] = (time.time(), info)
     return info
@@ -1062,7 +1080,7 @@ def nz_release(slug, info, ep):
     dotted = re.sub(r"[^\w]+", ".", info["name"]).strip(".")
     return {
         "id": f"{slug}|{ep}",
-        "title": f"{dotted}.S{info['season']:02d}E{ep:02d}.{info['res']}.WEB-DL.AAC.H.264-anibel",
+        "title": f"{dotted}.S{info['season']:02d}E{ep:02d}.{info['res']}.WEB-DL.AAC.{info['codec']}-anibel",
         "size": info["size"],
     }
 

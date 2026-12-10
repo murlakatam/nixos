@@ -79,7 +79,7 @@ in {
   };
 
   # Newznab feed for Prowlarr (declarr.nix: indexer "anibel", baseUrl must match the port). Read-only:
-  # catalogue + player API lookups, no files written.
+  # catalogue + player API lookups, ffprobe of a Drive file's header (its resolution), no files written.
   systemd.services.anibel-newznab = {
     description = "anibel Newznab feed for Prowlarr on 127.0.0.1:9697";
     wantedBy = ["multi-user.target"];
