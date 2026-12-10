@@ -260,7 +260,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # same-origin, not no-referrer: with no-referrer browsers send "Origin: null" on the forms' POSTs, which same_origin refuses
+        self.send_header("Referrer-Policy", "same-origin")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(b)
@@ -292,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.identity_ok():
             return self.send(403, "forbidden\n", "text/plain; charset=utf-8")
         if not self.same_origin():
-            audit("refused", "-", "cross-origin")
+            audit("refused", "-", f"cross-origin (Origin {self.headers.get('Origin')!r}, Sec-Fetch-Site {self.headers.get('Sec-Fetch-Site')!r})")
             return self.send(403, "cross-origin request refused\n", "text/plain; charset=utf-8")
         n = int(self.headers.get("Content-Length") or 0)
         if not 0 < n <= 4096 or not self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
