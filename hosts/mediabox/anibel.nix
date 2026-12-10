@@ -40,11 +40,11 @@ in {
     # Also run once per boot/switch: with an empty queue it exits 0 at once, which clears a failed state
     # (a failed unit makes every switch report status 4) and picks up anything left in the queue.
     wantedBy = ["multi-user.target"];
-    # A deploy must not kill a fetch in progress (the request is already out of the queue, so it would be lost):
-    # a running fetch finishes on the old code; the next start uses the new one.
-    restartIfChanged = false;
+    # Not oneshot: a oneshot's start lasts until it exits, and multi-user.target (so every deploy) waited for
+    # a whole download. A deploy restarts it on the new code; `work` puts the interrupted request back in
+    # the queue first and it resumes from .work/.
     serviceConfig = {
-      Type = "oneshot";
+      Type = "exec";
       ExecStart = "${anibel}/bin/anibel work";
       User = "anibel";
       Group = "media";
@@ -75,7 +75,6 @@ in {
       CPUQuota = "200%";
       Nice = 10;
       IOSchedulingClass = "idle";
-      TimeoutStartSec = "12h";
     };
   };
 

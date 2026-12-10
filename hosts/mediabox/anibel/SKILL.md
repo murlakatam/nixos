@@ -48,8 +48,9 @@ anibel rm .work/<name>                            # drop kept segments you won't
   full; `надпісы` = signs only, marked forced). Stream copy only (no re-encode), so it's light on CPU.
 - Episodes without a dub are skipped (said so in the output); subs-only titles give nothing.
 - Idempotent: a file that is already there is skipped. A failed or interrupted fetch keeps its downloaded
-  segments in `.work/`; run the same `fetch` again to resume. A request stopped mid-way (crash, reboot) shows
-  `failed: interrupted` in `status`; a deploy doesn't stop a running fetch. Output is checked (first audio is bel,
+  segments in `.work/`; run the same `fetch` again to resume. A request stopped mid-way (a deploy restarts the
+  worker; a crash, a reboot) is queued again and resumes on its own (up to 3 times, if it was stopped within
+  the last hour); otherwise `status` shows `failed: interrupted`: run it again. Output is checked (first audio is bel,
   duration within 5 s of anibel's).
 - It stops if the media disk has under 30 GiB free.
 

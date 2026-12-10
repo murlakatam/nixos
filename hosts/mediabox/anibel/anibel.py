@@ -415,7 +415,13 @@ def status_list(limit):
 class Status:
     def __init__(self, rid, req):
         self.path = os.path.join(STATUS, rid + ".json")
-        self.st = {"id": rid, "request": req, "state": "running", "lines": [], "files": [], "progress": None}
+        lines = []
+        if req.get("resumes"):
+            try:
+                lines = read_json(self.path).get("lines") or []
+            except (OSError, ValueError, AttributeError):
+                pass
+        self.st = {"id": rid, "request": req, "state": "running", "lines": lines, "files": [], "progress": None}
         self.last = 0
         self.lock = threading.Lock()
         self.save()
@@ -690,9 +696,14 @@ def run_request(req, status):
     return files, failed
 
 
+RESUMES = 3  # an interrupted request goes back into the queue at most this often (one that kills the worker can't loop)
+RESUME_WITHIN = 3600  # ... and only if it was still making progress this recently (a running status saves every 5 s)
+
+
 def reap():
-    """A request still "running" when the worker starts was interrupted (the service was stopped or crashed
-    mid-fetch; one worker at a time): mark it failed, so `anibel status` and watchers don't wait forever."""
+    """A request still "running" when the worker starts was interrupted (a deploy restarted the service, a crash,
+    a reboot; one worker at a time). A recent one goes back into the queue and resumes from .work/; an old one
+    is marked failed, so `anibel status` and watchers don't wait forever."""
     for name in sorted(os.listdir(STATUS)) if os.path.isdir(STATUS) else []:
         if not name.endswith(".json"):
             continue
@@ -702,13 +713,21 @@ def reap():
             if st.get("state") != "running":
                 continue
             req = st.get("request") or {}
+            if req.get("resumes", 0) < RESUMES and time.time() - os.path.getmtime(path) < RESUME_WITHIN:
+                req["resumes"] = req.get("resumes", 0) + 1
+                st["request"], st["state"], st["progress"] = req, "queued", None
+                st["lines"].append(time.strftime("%H:%M:%S ") + "interrupted (the worker was stopped mid-request); resuming")
+                write_json(path, st)
+                write_json(os.path.join(QUEUE, req["id"] + ".json"), req)
+                print(f"request {req['id']}: interrupted earlier; queued again", flush=True)
+                continue
             hint = (f"Sonarr keeps waiting for {req['sonarr']}: remove it from Sonarr's queue and search again" if req.get("sonarr")
                     else "run the same command again (a fetch resumes from .work/)")
             st["lines"].append(time.strftime("%H:%M:%S ") + f"FAILED: interrupted (the worker was stopped mid-request); {hint}")
             st["state"], st["progress"] = "failed", None
             write_json(path, st)
             print(f"request {st.get('id')}: interrupted earlier; marked failed", flush=True)
-        except (OSError, ValueError, AttributeError, KeyError) as e:
+        except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
             print(f"status {name}: unreadable: {e}", flush=True)
 
 
@@ -741,6 +760,10 @@ def work():
             except (OSError, SystemExit) as e:
                 status.line(f"FAILED: rm: {e}")
                 status.finish("failed")
+            continue
+        if req.get("sonarr"):
+            status.line(f"resume: Sonarr grab {req['sonarr']} = {req['slug']} episode {req['episodes']}")
+            grab(req, status)
             continue
         status.line(f"start: {req['slug']} episodes {req['episodes'] or 'all'}{' audio only' if req['audioOnly'] else ''} -> {req['out']}")
         try:
@@ -798,21 +821,27 @@ def blackhole():
             print(f"blackhole {title}: can't write its status file: {e}; dropped", flush=True)
             continue
         status.line(f"start: Sonarr grab {title} = {slug} episode {ep}")
-        try:
-            files, failed = run_request(req, status)
-            if failed or len(files) != 1:
-                raise RuntimeError(f"expected 1 file, got {len(files)} (failed: {failed})")
-            os.rename(files[0], os.path.join(tmp, title + ".mkv"))
-            final = os.path.join(BH_DONE, title)
-            if os.path.exists(final):
-                shutil.rmtree(final)  # a leftover from an earlier grab of the same release
-            os.rename(tmp, final)
-        except (ApiChanged, NotFound, RuntimeError, OSError, SystemExit) as e:
-            status.line(f"FAILED: {e}. Sonarr keeps waiting for {title}: remove it from Sonarr's queue (blocklist) and search again")
-            status.finish("failed")
-            continue
-        status.line(f"done: {final} (Sonarr imports it from there)")
-        status.finish("done", [os.path.join(final, title + ".mkv")])
+        grab(req, status)
+
+
+def grab(req, status):
+    """Fetch a Sonarr grab into BH_TMP/<release>/, then hand it to Sonarr: one rename into BH_DONE."""
+    title, tmp = req["sonarr"], req["out"]
+    try:
+        files, failed = run_request(req, status)
+        if failed or len(files) != 1:
+            raise RuntimeError(f"expected 1 file, got {len(files)} (failed: {failed})")
+        os.rename(files[0], os.path.join(tmp, title + ".mkv"))
+        final = os.path.join(BH_DONE, title)
+        if os.path.exists(final):
+            shutil.rmtree(final)  # a leftover from an earlier grab of the same release
+        os.rename(tmp, final)
+    except (ApiChanged, NotFound, RuntimeError, OSError, SystemExit) as e:
+        status.line(f"FAILED: {e}. Sonarr keeps waiting for {title}: remove it from Sonarr's queue (blocklist) and search again")
+        status.finish("failed")
+        return
+    status.line(f"done: {final} (Sonarr imports it from there)")
+    status.finish("done", [os.path.join(final, title + ".mkv")])
 
 
 # ---- add: fetch, then import into Sonarr/Radarr via arr-tools (as the caller) ----
