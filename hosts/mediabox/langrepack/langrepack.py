@@ -127,6 +127,8 @@ def extract(path, aidx, start, dur, stretch=1.0, pad=False):
 def envelope(x, hop=HOP):
     """Positive spectral-flux-like onset envelope (100 Hz by default): robust to different mixes and levels."""
     x = x[: len(x) // hop * hop]
+    if not len(x):
+        return x
     x = x - np.convolve(x, np.ones(8) / 8, mode="same")  # crude high-pass
     e = np.abs(x).reshape(-1, hop).mean(axis=1)
     return np.maximum(np.diff(np.log1p(e * 100), prepend=0), 0)
@@ -135,7 +137,7 @@ def envelope(x, hop=HOP):
 def xcorr(win, seg):
     """Normalised cross-correlation of win against every position in seg; returns (best_pos, peak, psr)."""
     L = len(win)
-    if len(seg) <= L or win.std() == 0:
+    if L == 0 or len(seg) <= L or win.std() == 0:  # empty: the window lies past the end of a shorter file
         return None
     w = (win - win.mean()) / win.std()
     n = len(seg) + L
@@ -152,7 +154,7 @@ def xcorr(win, seg):
 
 
 def windows(duration, win):
-    n = int(min(12, max(4, duration / 480)))
+    n = 16  # many: a bel dub vs the original agrees exactly but only in its louder stretches (OtGW: 5 of 16)
     span = duration - win - 60
     return [30 + span * (i + 0.5) / n for i in range(n)]
 
@@ -227,8 +229,12 @@ def pick_ref(bp, dp, base_ref, donor_ref):
         lang = shared[0]
         return (next(i for i, s in enumerate(ba) if s["language"] == lang),
                 next(i for i, s in enumerate(da) if s["language"] == lang), f"{lang}/{lang}")
+    # no shared language (a Belarusian-only base): the donor's original carries the same music and effects under
+    # the bel dub or voice-over (Vinland: bel vs jpn 4/4, bel vs rus 2/4); else its Russian track
+    do = [i for i, s in enumerate(da) if s["language"] not in ("bel", "rus", "ukr", "und", None)]
     dr = [i for i, s in enumerate(da) if s["language"] == "rus"]
-    return (base_ref if base_ref is not None else 0), (donor_ref if donor_ref is not None else (dr[0] if dr else 0)), "base/donor-rus"
+    how = "base/donor-orig" if do and donor_ref is None else "base/donor-rus"
+    return (base_ref if base_ref is not None else 0), (donor_ref if donor_ref is not None else (do or dr or [0])[0]), how
 
 
 def decide(bp, dp, bref, dref, win):
@@ -276,7 +282,9 @@ def decide(bp, dp, bref, dref, win):
         return v
     a, b, inl = best["fit"]
     v.update(offset=a, slope=b, inliers=len(inl))
-    if len(inl) / len(best["windows"]) < GOOD_SHARE:
+    # quiet windows (no clear peak) are no evidence either way; a strong window off the line is (another cut)
+    strong_out = [r for r in best["windows"] if r["good"] and r not in inl]
+    if len(inl) / len(best["windows"]) < GOOD_SHARE and (strong_out or len(inl) < max(4, len(best["windows"]) / 4)):
         good = [r for r in best["windows"] if r["good"]]
         outl = [r for r in good if r not in inl]
         v["verdict"] = ("needs-review: different cut (offset clusters)" if len(outl) >= 2
@@ -1045,7 +1053,8 @@ def work_one(j):
         if not pick:
             return save(j, "review", why)
     elif j.get("choice"):
-        pick = (j["choice"], [0], ["rus"])
+        c = j.get("choice_tracks") or {}
+        pick = (j["choice"], c.get("tracks", [0]), c.get("langs", ["rus"]))
     elif (j.get("donor") or {}).get("anibel"):
         da = audio(probe(j["donor"]["files"][0]))
         bel = [i for i, s in enumerate(da) if s["language"] == "bel"]
@@ -1068,7 +1077,8 @@ def work_one(j):
             return save(j, "review", f"rewrap of {os.path.basename(pick[0])} failed (mkvmerge exit {w.returncode})")
     bel = bool(j.get("bel_base"))
     a = argparse.Namespace(base=base, donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
-                           donor_ref=None, donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
+                           donor_ref=(j.get("choice_tracks") or {}).get("ref") if j.get("choice") else None,
+                           donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=30 if "episode" in j else 60, dry_run=False, base_lang=base_lang,
                            base_lang_force=False if bel else j.get("lang_force", False),
                            base_track_langs=None if bel else j.get("track_langs"))
@@ -1120,8 +1130,14 @@ def cmd_choose(a):
     if a.file not in j["donor"].get("files", []):
         print("file is not one of the donor's files:\n" + "\n".join(j["donor"].get("files", [])), file=sys.stderr)
         return 2
+    tracks = [int(x) for x in a.tracks.split(",")] if a.tracks else [0]
+    langs = a.langs.split(",") if a.langs else ["rus"] * len(tracks)
+    if len(langs) != len(tracks):
+        print("--langs needs one language per --tracks entry", file=sys.stderr)
+        return 2
     j["choice"] = a.file
-    save(j, "ready", f"chosen by hand: {os.path.basename(a.file)}")
+    j["choice_tracks"] = {"tracks": tracks, "langs": langs, "ref": a.ref}
+    save(j, "ready", f"chosen by hand: {os.path.basename(a.file)} tracks {tracks} {langs}" + (f", sync on track {a.ref}" if a.ref is not None else ""))
     return 0
 
 
@@ -1769,6 +1785,9 @@ def main():
     c = sub.add_parser("choose", help="pick the donor audio file for a job in review")
     c.add_argument("id")
     c.add_argument("file")
+    c.add_argument("--tracks", help="audio tracks of FILE to add, audio-relative, e.g. 0,1 (default 0)")
+    c.add_argument("--langs", help="their languages, e.g. rus,eng (default rus); needed for untagged tracks")
+    c.add_argument("--ref", type=int, help="donor audio track to sync on (default: the original, else Russian)")
     c.set_defaults(fn=cmd_choose)
     bd = sub.add_parser("bel-donor", help="use an `anibel fetch` file (bel dub + original audio) as a job's donor")
     bd.add_argument("id")
