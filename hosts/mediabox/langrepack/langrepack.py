@@ -220,10 +220,13 @@ def pick_ref(bp, dp, base_ref, donor_ref):
     ba, da = audio(bp), audio(dp)
     if base_ref is not None and donor_ref is not None:
         return base_ref, donor_ref, "given"
-    be = [i for i, s in enumerate(ba) if s["language"] == "eng"]
-    de = [i for i, s in enumerate(da) if s["language"] == "eng"]
-    if be and de and base_ref is None and donor_ref is None:
-        return be[0], de[0], "eng/eng"
+    # the original audio on both sides is the same mix: eng first, then any other shared original (anime: jpn/jpn)
+    shared = sorted({s["language"] for s in ba} & {s["language"] for s in da} - {"bel", "rus", "und", None},
+                    key=lambda x: (x != "eng", x))
+    if shared and base_ref is None and donor_ref is None:
+        lang = shared[0]
+        return (next(i for i, s in enumerate(ba) if s["language"] == lang),
+                next(i for i, s in enumerate(da) if s["language"] == lang), f"{lang}/{lang}")
     dr = [i for i, s in enumerate(da) if s["language"] == "rus"]
     return (base_ref if base_ref is not None else 0), (donor_ref if donor_ref is not None else (dr[0] if dr else 0)), "base/donor-rus"
 
@@ -681,10 +684,25 @@ def norm(x):
     return " " + re.sub(r"[\W_]+", " ", x.lower()).strip() + " "
 
 
+# after our show's name in a release title, only these may follow: a bracket, season, year, resolution or 'TV'.
+# Anything else is another title in the franchise ('Bleach: Sennen Kessen-hen', 'Bleach Movie 4').
+AFTER_NAME = re.compile(r"$|[\[(/|]|(?:S\d|Season\b|Сезон|\d{1,2}\s*сезон|(?:19|20)\d\d\b|\d{3,4}p\b|TV\b|Complete\b)", re.I)
+
+
+def names_show(title, names):
+    """One of the ' / '-separated parts of the title starts with one of our names, followed only by AFTER_NAME."""
+    for part in re.split(r"\s+/\s+", title):
+        for n in names:
+            m = re.match(r"\s*" + r"[\W_]+".join(map(re.escape, re.findall(r"[^\W_]+", n))) + r"(?![^\W_])", part, re.I)
+            if m and AFTER_NAME.match(re.sub(r"^[\s\-–:.,]+", "", part[m.end():])):
+                return True
+    return False
+
+
 def pack_fits(title, names, season, strict=False):
-    """A season-pack candidate: names one of our titles, its season range (if any) holds our season, and it isn't
-    an unfinished season ('Серии: 1-12 из 20', 'E12 of 24'). The file map after the metadata is the real check."""
-    if not any(norm(n) in norm(title) for n in names):
+    """A season-pack candidate: names our show (not a sequel or film of it), its season range (if any) holds our
+    season, and it isn't an unfinished season ('Серии: 1-12 из 20', 'E12 of 24'). The file map is the real check."""
+    if not names_show(title, names):
         return False
     m = next(filter(None, (re.search(rx, title, re.I) for rx in (
         r"(?:Сезон[ыа]?|Season)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?",
@@ -1274,6 +1292,34 @@ def cmd_requeue(a):
     return 0
 
 
+def cmd_drop_season(a):
+    """A wrong season pack (another show, a sequel): remove its torrent; the season searches again (tried kept) and
+    its episodes in review go back to need_rus. Episodes already merged from it are left alone."""
+    sd = next((x for x in load_season_donors() if x["id"] == f"donors/{a.key}"), None)
+    if not sd or not sd.get("donor") or sd["state"] not in ("ready", "review", "donor_download"):
+        print(f"no season donor donors/{a.key} with a pack", file=sys.stderr)
+        return 2
+    t, err = find_torrent(sd["donor"])
+    if t and not err:
+        _, err = arr("transmission.remove", "--id", str(t["id"]))
+    if err:
+        print(f"torrent not removed, nothing changed: {err}", file=sys.stderr)
+        return 1
+    name = sd["donor"].get("name") or sd["donor"]["title"]
+    sd["donor"] = None
+    save(sd, "need_rus", f"pack dropped: {a.why}; " + (f"removed torrent {t['id']}" if t else "torrent already gone"))
+    n = 0
+    for j in load_jobs():
+        if j.get("donor_key") == a.key and j["state"] == "review":
+            j.pop("donor_key", None)
+            j.pop("choice", None)
+            j["donor"] = None
+            save(j, "need_rus", f"season pack {name} dropped: {a.why}")
+            n += 1
+    print(f"{a.key}: pack removed, {n} episodes back to need_rus")
+    return 0
+
+
 # --- series (slice 5b): one job per episode; season-pack donors come in 5c, so episode jobs wait in need_rus.
 
 VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
@@ -1759,6 +1805,10 @@ def main():
                     help="need_rus: drop the donor (torrent removed), search the next; ready: merge again (donor files on disk); retag: no donor")
     rq.add_argument("why")
     rq.set_defaults(fn=cmd_requeue)
+    ds = sub.add_parser("drop-season", help="a wrong season pack: remove it, its episodes in review search again")
+    ds.add_argument("key", help="e.g. Bleach.S01")
+    ds.add_argument("why")
+    ds.set_defaults(fn=cmd_drop_season)
     pr = sub.add_parser("priority", help="queue order: a higher priority gets donors and merges first; 0 clears")
     pr.add_argument("id", help="job id or id prefix (sets every matching job)")
     pr.add_argument("n", type=int, nargs="?", help="priority (default: next, above every other job)")
@@ -1792,7 +1842,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "priority", "recheck-bel", "alt", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "priority", "recheck-bel", "alt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)

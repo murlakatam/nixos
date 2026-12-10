@@ -1,5 +1,5 @@
 # langrepack: add Russian/English audio from a donor release to a Belarusian (baravik) base, in sync.
-# CLI: probe, merge, search, enqueue, enqueue-series, map, recheck-bel, alt, status, step, work, choose, bel-donor, exempt, unexempt, nudge, investigating, requeue, priority, tick, override. Slice 4c: a timer runs `tick`
+# CLI: probe, merge, search, enqueue, enqueue-series, map, recheck-bel, alt, status, step, work, choose, bel-donor, drop-season, exempt, unexempt, nudge, investigating, requeue, priority, tick, override. Slice 4c: a timer runs `tick`
 # as its own static user (it parses untrusted torrent media unattended, so no access to eugene's home).
 # Design: ~/migration/docs/lang-repack-design.md. Tracker: ~/migration/docs/langrepack-TODO.md.
 {
