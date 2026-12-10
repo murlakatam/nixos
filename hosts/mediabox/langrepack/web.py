@@ -52,19 +52,20 @@ def label(st):
 
 
 # pill colour per state; active work first, then what needs a human, then waiting, then finished
-GROUPS = [
-    ("Working", ["merging", "verified", "swapped", "ready", "retag", "donor_download"]),
-    ("Needs you", ["review", "confirm_lang"]),
-    ("Waiting for a donor", ["need_rus"]),
-    ("Finished / skipped", ["done", "exempt", "rus_only"]),
+# tabs, and their sections in page order: (section, tab, states, one-line note)
+TABS = [("working", "Working"), ("todo", "To-do"), ("done", "Done"), ("skipped", "Skipped")]
+SECTIONS = [
+    ("In progress", "working", ["merging", "verified", "swapped", "donor_download"],
+     "downloading Russian audio, merging, or going into the library right now"),
+    ("Needs you", "todo", ["review", "confirm_lang"], "stuck: your decision, or an investigation agent"),
+    ("Next to merge", "todo", ["ready", "retag"], "Russian audio is here; merged one per 15 min, 09:00-20:00, in this order"),
+    ("Waiting for a donor", "todo", ["need_rus"], "no Russian audio found yet; the timer keeps searching"),
+    ("Finished", "done", ["done"], "the library files have the Russian audio (series: every episode)"),
+    ("Skipped", "skipped", ["exempt"], "on the exceptions list"),
+    ("Russian only", "skipped", ["rus_only"], "has Russian but no Belarusian: waits for a Belarusian release"),
 ]
-INTRO = {
-    "Working": "the timer is on these by itself",
-    "Needs you": "stuck: your decision, or an investigation agent",
-    "Waiting for a donor": "no Russian audio found or downloading yet",
-    "Finished / skipped": "done, skipped, or Russian only",
-}
-PRECEDENCE = ["Needs you", "Working", "Waiting for a donor", "Finished / skipped"]  # a season goes where its most urgent episode is
+# a season goes to its most urgent episode's section; it is Finished only when every episode is done
+PRECEDENCE = ["Needs you", "In progress", "Next to merge", "Waiting for a donor", "Russian only", "Skipped", "Finished"]
 TONE = {"merging": "act", "verified": "act", "swapped": "act", "ready": "act", "retag": "act",
         "donor_download": "act", "review": "warn", "confirm_lang": "warn", "need_rus": "wait",
         "done": "ok", "exempt": "mute", "rus_only": "mute"}
@@ -192,9 +193,13 @@ def season_prefix(eps, jobs):
     return p if p and all(j["id"] in mine for j in jobs if j["id"].startswith(p)) else None
 
 
-def group_of(states):
+def section_of(js):
+    """The section for a film (one job) or a season (its episodes); a question puts it under Needs you."""
+    if any(j.get("question") and not j["question"].get("answer") for j in js):
+        return "Needs you"
+    states = {name: ss for name, _, ss, _ in SECTIONS}
     for name in PRECEDENCE:
-        if any(s in dict(GROUPS)[name] for s in states):
+        if any(j["state"] in states[name] for j in js):
             return name
     return None
 
@@ -206,7 +211,7 @@ def season_card(eps, jobs, now):
     counts = {}
     for j in eps:
         counts[j["state"]] = counts.get(j["state"], 0) + 1
-    order = [s for _, ss in GROUPS for s in ss]
+    order = [s for _, _, ss, _ in SECTIONS for s in ss]
     pills = "".join(f'<span class="pill {TONE.get(s, "mute")}">{n} {e(label(s))}</span>'
                     for s, n in sorted(counts.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99))
     prio = max(j.get("priority", 0) for j in eps)
@@ -233,14 +238,15 @@ def season_card(eps, jobs, now):
             btn += '<button name=a value=sdown aria-label="season priority down">▼</button>'
         rows.append(f'<form method=post class=acts><input type=hidden name=t value="{TOKEN}">'
                     f'<input type=hidden name=id value="{e(pre)}">{btn}</form>')
-    urgent = any(j["state"] in dict(GROUPS)["Needs you"] or j.get("question") for j in eps)
+    urgent = any(j["state"] in ("review", "confirm_lang") or j.get("question") for j in eps)
     inner = "".join(card(j, now, ep=True) for j in sorted(eps, key=lambda j: j["episode"]))
     rows.append(f'<details class=ex{" open" if urgent else ""}><summary>Episodes · {len(eps)}</summary>{inner}</details>')
     return '<article class="card">' + "".join(rows) + "</article>"
 
 
 def items(jobs, now):
-    """(group, html) in queue order: a film's card, or a season's card at its first episode's place."""
+    """(section, render) in queue order: a film's card, or a season's card at its first episode's place.
+    Rendered on demand: the page only draws the open tab."""
     seasons = {}
     for j in jobs:
         k = season_of(j)
@@ -250,10 +256,10 @@ def items(jobs, now):
     for j in jobs:
         k = season_of(j)
         if not k:
-            out.append((group_of([j["state"]]), card(j, now)))
+            out.append((section_of([j]), lambda j=j: card(j, now)))
         elif k not in seen:
             seen.add(k)
-            out.append((group_of([x["state"] for x in seasons[k]]), season_card(seasons[k], jobs, now)))
+            out.append((section_of(seasons[k]), lambda k=k: season_card(seasons[k], jobs, now)))
     return out
 
 
@@ -355,6 +361,9 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .acts button{font:inherit;font-size:14px;min-height:40px;min-width:44px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .acts input{font:inherit;font-size:14px;flex:1 1 200px;min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .card .card{margin:8px 0 0;padding:10px 12px;border-radius:10px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.tabs a{font-size:14px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);color:var(--fg);text-decoration:none}
+.tabs a[aria-current]{background:var(--fg);color:var(--bg);border-color:var(--fg)}.tabs a[aria-current] .warn{color:inherit}
 .intro{margin:-4px 0 8px;font-size:13px;color:var(--mute)}
 .key ul{margin:0 0 8px;padding:0 0 0 4px;list-style:none;font-size:14px}.key li{margin:0 0 8px}
 .key>summary{margin:8px 0}
@@ -377,31 +386,35 @@ def key():
     return f'<details class=key><summary>What the labels mean</summary><ul>{rows}</ul></details>'
 
 
-def page(jobs, now, flash=None):
-    parts = []
+def page(jobs, now, flash=None, tab="working"):
+    its = items(jobs, now)
+    tab_of = {name: t for name, t, _, _ in SECTIONS}
+    count = {t: sum(1 for sec, _ in its if tab_of.get(sec, "todo") == t) for t, _ in TABS}
+    need = sum(1 for sec, _ in its if sec == "Needs you")
+    nav = ""
+    for t, name in TABS:
+        extra = f' <b class="warn">· {need} need you</b>' if t == "todo" and need else ""
+        nav += f'<a href="/langrepack?tab={t}"{" aria-current=page" if t == tab else ""}>{name} · {count[t]}{extra}</a>'
+    parts = [f"<nav class=tabs>{nav}</nav>"]
     if flash:
         ok, text = flash
         parts.append(f'<div class="flash{"" if ok else " bad"}">{html.escape(text)}</div>')
-    its = items(jobs, now)
-    for name, _ in GROUPS:
-        cards = [c for g, c in its if g == name]
-        if not cards:
-            continue
-        body = "".join(cards)
-        if name.startswith("Finished"):
-            parts.append(f'<details><summary>{name} · {len(cards)}</summary><p class="intro">{INTRO[name]}</p>{body}</details>')
-        else:
-            parts.append(f'<h3>{name} · {len(cards)}</h3><p class="intro">{INTRO[name]}</p>{body}')
-    other = [c for g, c in its if g is None]
+    parts.append(key())
+    for name, t, _, note in SECTIONS:
+        cards = [render() for sec, render in its if sec == name] if t == tab else []
+        if cards:
+            parts.append(f'<h3>{name} · {len(cards)}</h3><p class="intro">{note}</p>' + "".join(cards))
+    other = [render() for sec, render in its if sec is None] if tab == "todo" else []
     if other:
         parts.append(f"<h3>Other · {len(other)}</h3>" + "".join(other))
-    parts.insert(1 if flash else 0, key())
+    if not count[tab]:
+        parts.append('<p class="intro">Nothing here.</p>')
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<meta http-equiv=refresh content=30><title>langrepack</title>"
             f"<style>{CSS}</style></head><body><main><header><h1>langrepack</h1>"
             f"<span class=stamp>{time.strftime('%H:%M', time.localtime(now))} · refreshes every 30 s</span></header>"
-            f"{''.join(parts) or '<p>No jobs.</p>'}</main></body></html>")
+            f"{''.join(parts)}</main></body></html>")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -432,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, "forbidden\n", "text/plain; charset=utf-8")
         flash = FLASH.pop() if FLASH and self.command == "GET" else None
         try:
-            body = page(load_jobs(), time.time(), flash)
+            body = page(load_jobs(), time.time(), flash, tab_in(self.path))
         except Exception as e:  # show the error type, never a page half-rendered
             return self.send(500, f"error: {type(e).__name__}\n", "text/plain; charset=utf-8")
         self.send(200, body)
@@ -481,14 +494,22 @@ class Handler(BaseHTTPRequestHandler):
         self.back()
 
     def back(self):
-        """Post/redirect/get. serve strips its /langrepack prefix from our path, so the browser path is fixed."""
+        """Post/redirect/get, to the tab the button was on (the Referer: same-origin only).
+        serve strips its /langrepack prefix from our path, so the browser path is fixed."""
+        tab = tab_in(self.headers.get("Referer") or "")
         self.send_response(303)
-        self.send_header("Location", "/langrepack")
+        self.send_header("Location", "/langrepack" + ("" if tab == "working" else f"?tab={tab}"))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def log_message(self, fmt, *args):  # unix socket: no client address; journald adds the time
         sys.stderr.write((fmt % args) + "\n")
+
+
+def tab_in(url):
+    """?tab=... of a request path or URL, if it is one of TABS; else the first tab."""
+    t = parse_qs(urlsplit(url).query).get("tab", [""])[0]
+    return t if t in dict(TABS) else TABS[0][0]
 
 
 def audit(action, jid, result):
