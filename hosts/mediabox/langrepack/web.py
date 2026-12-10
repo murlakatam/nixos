@@ -30,6 +30,27 @@ ORDERED = ("need_rus", "donor_download", "ready", "retag")  # states the queue o
 EXEMPTABLE = ("need_rus", "review", "confirm_lang", "rus_only")  # langrepack exempt allows more; keep it to these
 INVESTIGABLE = ("review", "confirm_lang", "donor_download", "need_rus")  # stuck or failed: an agent can look
 
+# each state's pill text and what it means (the key at the top of the page)
+STATES = {
+    "donor_download": ("downloading Russian audio", "a release with Russian audio (the donor) is downloading"),
+    "ready": ("ready to merge", "the Russian audio is here; the timer merges one per 15 min, 09:00-20:00"),
+    "retag": ("fixing track labels", "has Belarusian and Russian already; only the track order or labels get fixed"),
+    "merging": ("merging", "the Russian audio is being lined up and added to the file"),
+    "verified": ("merged", "the merged file passed its check; it goes into the library next"),
+    "swapped": ("in the library", "the new file is in the library; the donor download gets removed"),
+    "review": ("needs a look", "no donor worked, or the merge failed its check: decide, or start an investigation"),
+    "confirm_lang": ("languages unknown", "the audio tracks have no language tags: say which is Belarusian"),
+    "need_rus": ("looking for Russian audio", "the timer searches for a donor (3 downloads at a time, in queue order)"),
+    "done": ("done", "finished: the library file has the Russian audio"),
+    "exempt": ("skipped", "on the exceptions list (e.g. no Russian dub exists): never touched"),
+    "rus_only": ("Russian only", "has Russian but no Belarusian: waits for a Belarusian release"),
+}
+
+
+def label(st):
+    return STATES.get(st, (st.replace("_", " "),))[0]
+
+
 # pill colour per state; active work first, then what needs a human, then waiting, then finished
 GROUPS = [
     ("Working", ["merging", "verified", "swapped", "ready", "retag", "donor_download"]),
@@ -37,6 +58,12 @@ GROUPS = [
     ("Waiting for a donor", ["need_rus"]),
     ("Finished / skipped", ["done", "exempt", "rus_only"]),
 ]
+INTRO = {
+    "Working": "the timer is on these by itself",
+    "Needs you": "stuck: your decision, or an investigation agent",
+    "Waiting for a donor": "no Russian audio found or downloading yet",
+    "Finished / skipped": "done, skipped, or Russian only",
+}
 PRECEDENCE = ["Needs you", "Working", "Waiting for a donor", "Finished / skipped"]  # a season goes where its most urgent episode is
 TONE = {"merging": "act", "verified": "act", "swapped": "act", "ready": "act", "retag": "act",
         "donor_download": "act", "review": "warn", "confirm_lang": "warn", "need_rus": "wait",
@@ -90,17 +117,32 @@ def ago(t, now):
     return "just now"
 
 
+FAILED = {  # langrepack's needs-review verdicts, in plain words
+    "too few good windows": "too few moments where the two audio tracks could be matched",
+    "too few windows agree": "the matched moments disagree on the shift",
+    "different cut (offset clusters)": "the donor seems to be a different cut of the film",
+}
+HOW = {"constant": "a fixed shift", "pal": "a PAL speed fix", "drift-corrected": "a slow-drift fix"}
+
+
 def sync_text(r):
+    """The last merge's sync in plain words: how the Russian audio was lined up, how well, and the check."""
     if not r:
         return ""
     if r.get("error"):
-        return "merge crashed"
+        return "the last merge attempt crashed"
+    verdict = r.get("verdict") or ""
+    if verdict.startswith("needs-review: "):
+        why = verdict.removeprefix("needs-review: ")
+        return "could not line up the Russian audio: " + FAILED.get(why, why)
+    bits = [f"lined up with {HOW[verdict]}" if verdict in HOW else verdict]
     v = r.get("verify_2") or r.get("verify_1") or {}
-    bits = [r.get("sync_quality") or r.get("verdict") or ""]
-    if v.get("residual_ms") is not None:
-        bits.append(f"residual {v['residual_ms']} ms, spread {v['spread_ms']} ms")
+    if r.get("sync_quality") == "tight":
+        bits.append("tight match")
+    elif r.get("sync_quality") == "loose":
+        bits.append(f"loose match (spread {v['spread_ms']:.0f} ms)" if v.get("spread_ms") is not None else "loose match")
     if "verified" in r:
-        bits.append("verified" if r["verified"] else "not verified")
+        bits.append({True: "checked after merging", False: "failed the check after merging"}.get(r["verified"], "not checked yet"))
     return ", ".join(b for b in bits if b)
 
 
@@ -118,7 +160,7 @@ def card(j, now, ep=False):
         prio += f'<span class="pill act">investigating · {e(str(j["investigation"].get("terminal") or ""))}</span>'
     elif j.get("investigate_request"):
         prio += '<span class="pill wait">investigation requested</span>'
-    rows = [f'<div class="top"><span class="pill {tone}">{e(j["state"].replace("_", " "))}</span>{prio}'
+    rows = [f'<div class="top"><span class="pill {tone}">{e(label(j["state"]))}</span>{prio}'
             f'<h2>{e(title)}</h2></div>']
     m = re.match(r"(\d+(?:\.\d+)?)%", str(d.get("progress") or ""))
     if j["state"] == "donor_download" and d:
@@ -165,7 +207,7 @@ def season_card(eps, jobs, now):
     for j in eps:
         counts[j["state"]] = counts.get(j["state"], 0) + 1
     order = [s for _, ss in GROUPS for s in ss]
-    pills = "".join(f'<span class="pill {TONE.get(s, "mute")}">{n} {e(s.replace("_", " "))}</span>'
+    pills = "".join(f'<span class="pill {TONE.get(s, "mute")}">{n} {e(label(s))}</span>'
                     for s, n in sorted(counts.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99))
     prio = max(j.get("priority", 0) for j in eps)
     if prio:
@@ -313,11 +355,26 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .acts button{font:inherit;font-size:14px;min-height:40px;min-width:44px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .acts input{font:inherit;font-size:14px;flex:1 1 200px;min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .card .card{margin:8px 0 0;padding:10px 12px;border-radius:10px}
+.intro{margin:-4px 0 8px;font-size:13px;color:var(--mute)}
+.key ul{margin:0 0 8px;padding:0 0 0 4px;list-style:none;font-size:14px}.key li{margin:0 0 8px}
+.key>summary{margin:8px 0}
 .ex>summary{margin:10px 0 0;text-transform:none;letter-spacing:0;font-size:14px}
 .flash{background:var(--card);border:1px solid var(--act);border-radius:12px;padding:10px 14px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
 .flash.bad{border-color:var(--warn)}
 details>summary{cursor:pointer;color:var(--mute);margin:20px 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em}
 """
+
+
+def key():
+    """What the labels and buttons mean, folded at the top."""
+    rows = "".join(f'<li><span class="pill {TONE.get(s, "mute")}">{label(s)}</span> {m}</li>' for s, (_, m) in STATES.items())
+    rows += ('<li><b>#3</b> priority: higher goes first (no number = 0). <b>Do next</b> puts it above all;'
+             ' <b>▲ ▼</b> one step up or down. A season card sets all its episodes.</li>'
+             '<li><b>Sync</b>: how the Russian audio was lined up with the film (a fixed shift, a PAL speed fix or a'
+             ' slow-drift fix), how well (tight: within 5 ms), and whether the merged file passed its check.</li>'
+             '<li><b>Nudge donor</b>: restart a download that is stuck. <b>Exempt</b>: put on the exceptions list.'
+             ' <b>Investigate</b>: start an agent that finds out why it is stuck (it may ask you a question here).</li>')
+    return f'<details class=key><summary>What the labels mean</summary><ul>{rows}</ul></details>'
 
 
 def page(jobs, now, flash=None):
@@ -332,12 +389,13 @@ def page(jobs, now, flash=None):
             continue
         body = "".join(cards)
         if name.startswith("Finished"):
-            parts.append(f"<details><summary>{name} · {len(cards)}</summary>{body}</details>")
+            parts.append(f'<details><summary>{name} · {len(cards)}</summary><p class="intro">{INTRO[name]}</p>{body}</details>')
         else:
-            parts.append(f"<h3>{name} · {len(cards)}</h3>{body}")
+            parts.append(f'<h3>{name} · {len(cards)}</h3><p class="intro">{INTRO[name]}</p>{body}')
     other = [c for g, c in its if g is None]
     if other:
         parts.append(f"<h3>Other · {len(other)}</h3>" + "".join(other))
+    parts.insert(1 if flash else 0, key())
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<meta http-equiv=refresh content=30><title>langrepack</title>"
