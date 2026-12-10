@@ -37,6 +37,7 @@ GROUPS = [
     ("Waiting for a donor", ["need_rus"]),
     ("Finished / skipped", ["done", "exempt", "rus_only"]),
 ]
+PRECEDENCE = ["Needs you", "Working", "Waiting for a donor", "Finished / skipped"]  # a season goes where its most urgent episode is
 TONE = {"merging": "act", "verified": "act", "swapped": "act", "ready": "act", "retag": "act",
         "donor_download": "act", "review": "warn", "confirm_lang": "warn", "need_rus": "wait",
         "done": "ok", "exempt": "mute", "rus_only": "mute"}
@@ -103,13 +104,16 @@ def sync_text(r):
     return ", ".join(b for b in bits if b)
 
 
-def card(j, now):
+def card(j, now, ep=False):
+    """One job's card; ep: an episode inside its season's card (titled SxxEyy, priority set on the season)."""
     e = html.escape
     d = j.get("donor") or {}
     h = (j.get("history") or [{}])[-1]
     tone = TONE.get(j["state"], "mute")
     title = f"{j.get('title') or j['id']}" + (f" ({j['year']})" if j.get("year") else "")
-    prio = f'<span class="prio">#{e(str(j["priority"]))}</span>' if j.get("priority") else ""
+    if ep:
+        title = f"S{j['season']:02}E{j['episode']:02}"
+    prio = f'<span class="prio">#{e(str(j["priority"]))}</span>' if j.get("priority") and not ep else ""
     if j.get("investigation"):
         prio += f'<span class="pill act">investigating · {e(str(j["investigation"].get("terminal") or ""))}</span>'
     elif j.get("investigate_request"):
@@ -131,16 +135,92 @@ def card(j, now):
             rows.append(f'<p class="sub">answered: {e(q["answer"]["text"])} (passing it to the agent)</p>')
     rows.append(f'<p class="note">{e(h.get("note") or "")}</p>'
                 f'<p class="when">{e(ago(h.get("t") or j.get("updated") or now, now))}</p>')
-    rows.append(actions(j))
+    rows.append(actions(j, ep))
     return '<article class="card">' + "".join(rows) + "</article>"
 
 
-def actions(j):
-    """Buttons for this job; each posts {t, id, a} back to this page."""
+def season_of(j):
+    return (j["series"], j["season"]) if j.get("series") and isinstance(j.get("season"), int) else None
+
+
+def season_prefix(eps, jobs):
+    """The id prefix that `langrepack priority` sets the whole season with; None if it would catch other jobs."""
+    p = os.path.commonprefix([j["id"] for j in eps])
+    mine = {j["id"] for j in eps}
+    return p if p and all(j["id"] in mine for j in jobs if j["id"].startswith(p)) else None
+
+
+def group_of(states):
+    for name in PRECEDENCE:
+        if any(s in dict(GROUPS)[name] for s in states):
+            return name
+    return None
+
+
+def season_card(eps, jobs, now):
+    """One card per season: episode counts per state, season priority buttons, the episodes' own cards inside."""
+    e = html.escape
+    j0 = eps[0]
+    counts = {}
+    for j in eps:
+        counts[j["state"]] = counts.get(j["state"], 0) + 1
+    order = [s for _, ss in GROUPS for s in ss]
+    pills = "".join(f'<span class="pill {TONE.get(s, "mute")}">{n} {e(s.replace("_", " "))}</span>'
+                    for s, n in sorted(counts.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99))
+    prio = max(j.get("priority", 0) for j in eps)
+    if prio:
+        pills += f'<span class="prio">#{prio}</span>'
+    busy = sum(1 for j in eps if j.get("investigation") or j.get("investigate_request"))
+    if busy:
+        pills += f'<span class="pill act">{busy} investigating</span>'
+    title = f"{j0.get('series')}" + (f" ({j0['year']})" if j0.get("year") else "") + f" · Season {j0['season']}"
+    rows = [f'<div class="top">{pills}<h2>{e(title)}</h2></div>']
+    dl = next((j for j in eps if j["state"] == "donor_download" and j.get("donor")), None)
+    if dl:
+        m = re.match(r"(\d+(?:\.\d+)?)%", str(dl["donor"].get("progress") or ""))
+        rows.append(f'<div class="bar"><i style="width:{float(m.group(1)) if m else 0.0:.0f}%"></i></div>'
+                    f'<p class="sub">season donor {e(str(dl["donor"].get("progress") or "waiting for metadata"))}</p>')
+    last = max(eps, key=lambda j: (j.get("history") or [{}])[-1].get("t") or 0)
+    h = (last.get("history") or [{}])[-1]
+    rows.append(f'<p class="note">E{last["episode"]:02}: {e(h.get("note") or "")}</p>'
+                f'<p class="when">{e(ago(h.get("t") or last.get("updated") or now, now))}</p>')
+    pre = season_prefix(eps, jobs)
+    if pre and any(j["state"] in ORDERED for j in eps):
+        btn = '<button name=a value=snext>Do season next</button><button name=a value=sup aria-label="season priority up">▲</button>'
+        if prio:
+            btn += '<button name=a value=sdown aria-label="season priority down">▼</button>'
+        rows.append(f'<form method=post class=acts><input type=hidden name=t value="{TOKEN}">'
+                    f'<input type=hidden name=id value="{e(pre)}">{btn}</form>')
+    urgent = any(j["state"] in dict(GROUPS)["Needs you"] or j.get("question") for j in eps)
+    inner = "".join(card(j, now, ep=True) for j in sorted(eps, key=lambda j: j["episode"]))
+    rows.append(f'<details class=ex{" open" if urgent else ""}><summary>Episodes · {len(eps)}</summary>{inner}</details>')
+    return '<article class="card">' + "".join(rows) + "</article>"
+
+
+def items(jobs, now):
+    """(group, html) in queue order: a film's card, or a season's card at its first episode's place."""
+    seasons = {}
+    for j in jobs:
+        k = season_of(j)
+        if k:
+            seasons.setdefault(k, []).append(j)
+    out, seen = [], set()
+    for j in jobs:
+        k = season_of(j)
+        if not k:
+            out.append((group_of([j["state"]]), card(j, now)))
+        elif k not in seen:
+            seen.add(k)
+            out.append((group_of([x["state"] for x in seasons[k]]), season_card(seasons[k], jobs, now)))
+    return out
+
+
+def actions(j, ep=False):
+    """Buttons for this job; each posts {t, id, a} back to this page. An episode's priority is set on its season."""
     e = html.escape
     hidden = f'<input type=hidden name=t value="{TOKEN}"><input type=hidden name=id value="{e(j["id"])}">'
     btn = []
-    if j["state"] in ORDERED:
+    if j["state"] in ORDERED and not ep:
         btn.append('<button name=a value=next>Do next</button><button name=a value=up aria-label="priority up">▲</button>')
         if j.get("priority"):
             btn.append('<button name=a value=down aria-label="priority down">▼</button>')
@@ -170,6 +250,24 @@ def actions(j):
 
 def investigable(j):
     return j["state"] in INVESTIGABLE and not j.get("investigation") and not j.get("investigate_request")
+
+
+def season_command(a, pre, jobs):
+    """Season priority buttons: `langrepack priority <prefix> [N]` sets every episode of the season."""
+    eps = [j for j in jobs if j["id"].startswith(pre)]
+    keys = {season_of(j) for j in eps}
+    if len(keys) != 1 or None in keys or season_prefix(eps, jobs) != pre:
+        return None
+    if not any(j["state"] in ORDERED for j in eps):
+        return None
+    p = max(j.get("priority", 0) for j in eps)
+    if a == "snext":
+        return ["priority", "--", pre]
+    if a == "sup":
+        return ["priority", "--", pre, str(p + 1)]
+    if a == "sdown" and p > 0:
+        return ["priority", "--", pre, str(p - 1)]
+    return None
 
 
 def command(a, job, why):
@@ -214,6 +312,7 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0}
 .acts button{font:inherit;font-size:14px;min-height:40px;min-width:44px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .acts input{font:inherit;font-size:14px;flex:1 1 200px;min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.card .card{margin:8px 0 0;padding:10px 12px;border-radius:10px}
 .ex>summary{margin:10px 0 0;text-transform:none;letter-spacing:0;font-size:14px}
 .flash{background:var(--card);border:1px solid var(--act);border-radius:12px;padding:10px 14px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
 .flash.bad{border-color:var(--warn)}
@@ -226,8 +325,9 @@ def page(jobs, now, flash=None):
     if flash:
         ok, text = flash
         parts.append(f'<div class="flash{"" if ok else " bad"}">{html.escape(text)}</div>')
-    for name, states in GROUPS:
-        cards = [card(j, now) for j in jobs if j["state"] in states]
+    its = items(jobs, now)
+    for name, _ in GROUPS:
+        cards = [c for g, c in its if g == name]
         if not cards:
             continue
         body = "".join(cards)
@@ -235,8 +335,7 @@ def page(jobs, now, flash=None):
             parts.append(f"<details><summary>{name} · {len(cards)}</summary>{body}</details>")
         else:
             parts.append(f"<h3>{name} · {len(cards)}</h3>{body}")
-    known = {s for _, ss in GROUPS for s in ss}
-    other = [card(j, now) for j in jobs if j["state"] not in known]
+    other = [c for g, c in its if g is None]
     if other:
         parts.append(f"<h3>Other · {len(other)}</h3>" + "".join(other))
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
@@ -304,8 +403,9 @@ class Handler(BaseHTTPRequestHandler):
             FLASH[:] = [(False, "The page was stale (server restarted): it is reloaded now, press again.")]
             return self.back()
         a, jid, why = f.get("a", ""), f.get("id", ""), " ".join(f.get("why", "").split())[:500]
-        job = next((j for j in load_jobs() if j["id"] == jid), None)
-        argv = command(a, job, why) if job else None
+        jobs = load_jobs()
+        job = next((j for j in jobs if j["id"] == jid), None)
+        argv = season_command(a, jid, jobs) if a in ("snext", "sup", "sdown") else command(a, job, why) if job else None
         if not argv:
             audit(a, jid, "refused: not allowed in this state")
             FLASH[:] = [(False, f"{a}: not possible for this job any more (page was out of date?)")]
@@ -318,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
         audit(a, jid, f"rc={rc}")
         if rc == 75:
             out = "The queue is busy (the timer is running, a merge can take a few minutes): try again shortly."
-        title = job.get("title") or jid
+        title = (job or {}).get("title") or jid
         FLASH[:] = [(rc == 0, f"{title}: {a} {'done' if rc == 0 else 'failed'}" + (f"\n{out[-600:]}" if out else ""))]
         self.back()
 
