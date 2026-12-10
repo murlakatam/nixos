@@ -325,10 +325,18 @@ def out_dir(slug, out):
     return d
 
 
+def rm_dir(out):
+    """`anibel rm` target: a folder under STAGING (as for --out), or a resume leftover .work/<name>."""
+    d = os.path.realpath(os.path.join(STAGING, out))
+    if os.path.dirname(d) == os.path.realpath(WORK):
+        return d
+    return out_dir("-", out)
+
+
 def enqueue(slug, episodes, audio_only, out, op="fetch"):
     """op fetch: download; op rm: the worker deletes folder `out` (the caller can't: its files are the worker's)."""
     if op == "rm":
-        folder = out_dir("-", out)
+        folder = rm_dir(out)
         if not os.path.isdir(folder):
             raise SystemExit(f"no folder {folder}")
         slug = os.path.basename(folder)
@@ -682,8 +690,31 @@ def run_request(req, status):
     return files, failed
 
 
+def reap():
+    """A request still "running" when the worker starts was interrupted (the service was stopped or crashed
+    mid-fetch; one worker at a time): mark it failed, so `anibel status` and watchers don't wait forever."""
+    for name in sorted(os.listdir(STATUS)) if os.path.isdir(STATUS) else []:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(STATUS, name)
+        try:
+            st = read_json(path)
+            if st.get("state") != "running":
+                continue
+            req = st.get("request") or {}
+            hint = (f"Sonarr keeps waiting for {req['sonarr']}: remove it from Sonarr's queue and search again" if req.get("sonarr")
+                    else "run the same command again (a fetch resumes from .work/)")
+            st["lines"].append(time.strftime("%H:%M:%S ") + f"FAILED: interrupted (the worker was stopped mid-request); {hint}")
+            st["state"], st["progress"] = "failed", None
+            write_json(path, st)
+            print(f"request {st.get('id')}: interrupted earlier; marked failed", flush=True)
+        except (OSError, ValueError, AttributeError, KeyError) as e:
+            print(f"status {name}: unreadable: {e}", flush=True)
+
+
 def work():
     """Service entry: run every queued request, oldest first; always take it out of the queue."""
+    reap()
     for name in sorted(os.listdir(QUEUE)) if os.path.isdir(QUEUE) else []:
         if not name.endswith(".json"):
             continue
@@ -703,7 +734,7 @@ def work():
             continue
         if req.get("op") == "rm":
             try:
-                folder = out_dir("-", os.path.relpath(req["out"], STAGING))
+                folder = rm_dir(os.path.relpath(req["out"], STAGING))
                 shutil.rmtree(folder)
                 status.line(f"removed {folder}")
                 status.finish("done")
@@ -1247,7 +1278,7 @@ def main(argv=None):
     a.add_argument("--profile", default=DEFAULT_PROFILE, help=f"series: Sonarr profile if it has to be added (default {DEFAULT_PROFILE})")
     a.add_argument("--tmdb", type=int, help="film: TMDB id (must already be in Radarr)")
     a = sub.add_parser("rm", help="delete a folder under the staging dir (done by the worker, which owns the files)")
-    a.add_argument("folder", help=f"folder name under {STAGING}, e.g. a slug")
+    a.add_argument("folder", help=f"folder name under {STAGING}, e.g. a slug, or .work/<name> (segments kept for a resume)")
     sub.add_parser("work", help="(anibel-fetch.service only) run the queued fetch requests")
     a = sub.add_parser("serve-newznab", help="(anibel-newznab.service only) Newznab feed for Prowlarr on 127.0.0.1")
     a.add_argument("--port", type=int, default=9697)

@@ -35,6 +35,7 @@ anibel fetch Bleach --out test --no-wait          # --out: folder under the stag
 anibel status                                     # recent requests: state, files, last line
 anibel status <id>                                # follow one until done/failed
 anibel rm <folder>                                # delete a folder under staging (e.g. a test, or after import)
+anibel rm .work/<name>                            # drop kept segments you won't resume
 ```
 
 - Staging: `/srv/media/Transmission/repack/anibel/<slug>/` (`<slug> - 01.mkv`, film: `<slug>.mkv`). Same
@@ -47,7 +48,8 @@ anibel rm <folder>                                # delete a folder under stagin
   full; `надпісы` = signs only, marked forced). Stream copy only (no re-encode), so it's light on CPU.
 - Episodes without a dub are skipped (said so in the output); subs-only titles give nothing.
 - Idempotent: a file that is already there is skipped. A failed or interrupted fetch keeps its downloaded
-  segments in `.work/`; run the same `fetch` again to resume. Output is checked (first audio is bel,
+  segments in `.work/`; run the same `fetch` again to resume. A request stopped mid-way (crash, reboot) shows
+  `failed: interrupted` in `status`; a deploy doesn't stop a running fetch. Output is checked (first audio is bel,
   duration within 5 s of anibel's).
 - It stops if the media disk has under 30 GiB free.
 

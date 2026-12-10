@@ -40,6 +40,9 @@ in {
     # Also run once per boot/switch: with an empty queue it exits 0 at once, which clears a failed state
     # (a failed unit makes every switch report status 4) and picks up anything left in the queue.
     wantedBy = ["multi-user.target"];
+    # A deploy must not kill a fetch in progress (the request is already out of the queue, so it would be lost):
+    # a running fetch finishes on the old code; the next start uses the new one.
+    restartIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${anibel}/bin/anibel work";
