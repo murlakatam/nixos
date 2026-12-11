@@ -67,13 +67,17 @@ def start_job(base):
     return d
 
 
-def run(cmd, logged=False):
-    """Run a tool; `logged` steps (probe, mux) go to the job log. Any failure logs the tool's stderr tail."""
+def run(cmd, logged=False, ok=(0,)):
+    """Run a tool; `logged` steps (probe, mux) go to the job log. Any failure logs the tool's output tails.
+    ok: exit codes that are success; mkvmerge's 1 is warnings only (e.g. a track UID both inputs use, Owl House S03E01)."""
     if logged:
         log("run " + " ".join(cmd))
     p = subprocess.run(cmd, capture_output=True)
-    if p.returncode:
-        log(f"FAILED exit {p.returncode}: {' '.join(cmd)}\n{p.stderr.decode(errors='replace')[-2000:]}")
+    if p.returncode and p.returncode in ok:
+        log(f"warnings (exit {p.returncode}): {p.stdout.decode(errors='replace')[-2000:]}")
+    elif p.returncode:  # mkvmerge -q writes its messages to stdout
+        log(f"FAILED exit {p.returncode}: {' '.join(cmd)}\n{p.stderr.decode(errors='replace')[-2000:]}"
+            f"\n{p.stdout.decode(errors='replace')[-2000:]}")
         raise subprocess.CalledProcessError(p.returncode, cmd, p.stdout, p.stderr)
     return p.stdout
 
@@ -432,7 +436,7 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
         if lang:
             cmd += ["--language", f"{tid}:{lang}"]
     cmd.append(donor_path)
-    run(cmd, logged=True)
+    run(cmd, logged=True, ok=(0, 1))
     os.chmod(out, 0o664)
 
 
@@ -533,7 +537,7 @@ def merge(a, report):
         drop = audio(probe(out))[od]["index"]
         keep = [str(st["index"]) for st in audio(probe(out)) if st["index"] != drop]
         tmp_out = out + ".tmp.mkv"
-        run([MKVMERGE, "-q", "-o", tmp_out, "-a", ",".join(keep), out], logged=True)
+        run([MKVMERGE, "-q", "-o", tmp_out, "-a", ",".join(keep), out], logged=True, ok=(0, 1))
         os.replace(tmp_out, out)
         os.chmod(out, 0o664)
         log(f"dropped the donor's reference track (output track {drop}); it was only for the sync check")
@@ -1066,7 +1070,7 @@ def needs_retag(p):
 def retag(p, out):
     aud, order = order_args([(0, st, st["language"]) for st in audio(p)])
     vid = [f"0:{st['index']}" for st in p["streams"] if st["type"] == "video"]
-    run([MKVMERGE, "-q", "-o", out, "--track-order", ",".join(vid + order)] + flag_args(p, aud[0][1]) + [p["path"]], logged=True)
+    run([MKVMERGE, "-q", "-o", out, "--track-order", ",".join(vid + order)] + flag_args(p, aud[0][1]) + [p["path"]], logged=True, ok=(0, 1))
     os.chmod(out, 0o664)
 
 
