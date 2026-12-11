@@ -748,6 +748,16 @@ def real_file(path, root, what):
     return rp, st
 
 
+def backup_slot(path):
+    """path, or for a second swap of the same file on the same day path's stem + .1, .2, ... + ext."""
+    stem, ext = os.path.splitext(path)
+    n, cand = 0, path
+    while os.path.lexists(cand):
+        n += 1
+        cand = f"{stem}.{n}{ext}"
+    return cand
+
+
 def op_library_swap(lock, args):
     """Put a repacked file in place of a library file. Order: link new under a temp name next to
     old, hardlink old into REPLACED (kept a week, user rule), then rename the temp over old's
@@ -766,11 +776,10 @@ def op_library_swap(lock, args):
     final = os.path.join(d, os.path.splitext(base)[0] + os.path.splitext(new)[1])
     if final != old and os.path.lexists(final):
         raise OpError("target name (old's stem + new's extension) already exists")
-    backup = os.path.join(REPLACED, time.strftime("%Y-%m-%d"), os.path.relpath(old, LIBRARY))
-    if os.path.lexists(backup):
-        raise OpError("a backup of old already exists for today")
+    slot = os.path.join(REPLACED, time.strftime("%Y-%m-%d"), os.path.relpath(old, LIBRARY))
     tmp = os.path.join(d, f".arr-swap-{secrets.token_hex(4)}.tmp")
     with lock:
+        backup = backup_slot(slot)
         try:
             os.makedirs(os.path.dirname(backup), exist_ok=True)
             os.link(new, tmp)

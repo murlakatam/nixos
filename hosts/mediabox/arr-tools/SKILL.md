@@ -153,6 +153,7 @@ arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
 - Refused if old's inode or mtime changed since your probe. The name keeps old's stem and takes new's
   extension (`.mp4` -> `.mkv`). The library name never disappears during the swap.
 - Old is kept as a hardlink in `repack/.replaced/<date>/<path under Media>` for a week (user rule).
+  A second swap of the same file on the same day keeps it as `<stem>.1<ext>`, then `.2`, ... (`keptAt` says which).
   Don't delete it yourself: `arr-tools library.purge-replaced [--dry-run]` removes date folders
   older than 7 days (from the folder name) and returns {purged, bytes, skipped}.
 - `new` stays in repack/ as a second link to the library file; leave it.
