@@ -1204,8 +1204,12 @@ def cmd_choose(a):
     if not j or j["state"] != "review" or not j.get("donor"):
         print("no such job in review with a donor", file=sys.stderr)
         return 2
-    if a.file not in j["donor"].get("files", []):
-        print("file is not one of the donor's files:\n" + "\n".join(j["donor"].get("files", [])), file=sys.stderr)
+    # an episode may take another file of its season pack: the pack's numbering can differ from the library's
+    # (Pettson: the bel base skips 'Цирк', so base E09 is the pack's 10)
+    sd = (load_jobs(["donors/" + j["donor_key"]]) or [None])[0] if j.get("donor_key") else None
+    allowed = j["donor"].get("files", []) + [f for f in ((sd or {}).get("donor") or {}).get("files", []) if os.path.exists(f)]
+    if a.file not in allowed:
+        print("file is not one of the donor's files:\n" + "\n".join(allowed), file=sys.stderr)
         return 2
     tracks = [int(x) for x in a.tracks.split(",")] if a.tracks else [0]
     langs = a.langs.split(",") if a.langs else ["rus"] * len(tracks)
