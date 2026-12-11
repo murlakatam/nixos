@@ -681,10 +681,11 @@ def cmd_status(a):
 
 
 def pick_files(files):
-    """Audio files only when the donor has external audio (dub ones if named), else the biggest video file."""
+    """Audio files when the donor has non-English external audio (dub ones if named), else the biggest video file
+    (an English-only .ac3 beside an AVI means the Russian tracks are inside the video)."""
     aud = [f for f in files if f["name"].lower().endswith(AUDIO_EXT)]
     aud = [f for f in aud if not re.search(r"\b(UA|UKR)\b|укр", f["name"], re.I)] or aud
-    if aud:
+    if any(not re.search(r"\beng", f["name"], re.I) for f in aud):
         dub = [f for f in aud if re.search(r"dub|дубл|\beng", f["name"], re.I)]
         return dub or aud
     return [max(files, key=lambda f: f["length"])]
@@ -1293,6 +1294,8 @@ def cmd_requeue(a):
         return 2
     if a.state == "need_rus":
         j.pop("choice", None)
+        for u in a.untry or []:  # a donor that never really got tested (lost to a bug): search may take it again
+            j["tried"] = [t for t in j.get("tried", []) if u not in t]
         if j.get("donor"):
             return drop_donor(j, f"requeued: {a.why}")  # removes the donor torrent, so it doesn't sit seeding
         save(j, "need_rus", f"requeued: {a.why}")
@@ -1826,6 +1829,7 @@ def main():
     rq.add_argument("state", choices=["need_rus", "ready", "retag"],
                     help="need_rus: drop the donor (torrent removed), search the next; ready: merge again (donor files on disk); retag: no donor")
     rq.add_argument("why")
+    rq.add_argument("--untry", action="append", metavar="TEXT", help="need_rus: forget tried donors whose title holds TEXT, so the search can take them again")
     rq.set_defaults(fn=cmd_requeue)
     ds = sub.add_parser("drop-season", help="a wrong season pack: remove it, its episodes in review search again")
     ds.add_argument("key", help="e.g. Bleach.S01")
