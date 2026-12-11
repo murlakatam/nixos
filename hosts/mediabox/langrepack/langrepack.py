@@ -32,6 +32,10 @@ GOOD_SHARE = 0.75  # share of good windows needed for a constant/ratio verdict
 MAX_DRIFT = 0.015  # max offset change over the whole film (s) for a straight mux; more gets a tempo fix
 PAL = 25025 / 24000  # donor (25 fps) slowed back to film speed: times stretch by this
 OK = ("constant", "pal", "drift-corrected")  # verdicts that get muxed
+DENSE_WIN = 20.0   # fallback scan: non-overlapping windows of this length over the whole runtime
+DENSE_MAX = 120    # at most this many (a 2 h film: one per minute)
+DENSE_MIN = 8      # strong windows needed, all on one line
+DENSE_COVER = 0.6  # share of the runtime they must span
 
 
 LOG_DIR = os.environ.get("LANGREPACK_LOG_DIR", "/srv/media/Transmission/repack/logs")
@@ -153,25 +157,25 @@ def xcorr(win, seg):
     return k, float(c[k]), float(psr)
 
 
-def windows(duration, win):
-    n = 16  # many: a bel dub vs the original agrees exactly but only in its louder stretches (OtGW: 5 of 16)
+def windows(duration, win, n=16):
+    # n=16: many: a bel dub vs the original agrees exactly but only in its louder stretches (OtGW: 5 of 16)
     span = duration - win - 60
     return [30 + span * (i + 0.5) / n for i in range(n)]
 
 
-def measure(base, bidx, donor, didx, duration, stretch, win, guess=0.0, search=SEARCH):
+def measure(base, bidx, donor, didx, duration, stretch, win, guess=0.0, search=SEARCH, n=16, hop=HOP):
     """Offsets base_time - donor_time (donor in the stretched timeline) at spread-out windows."""
     res = []
-    for t in windows(duration, win):
-        eb = envelope(extract(base, bidx, t, win))
+    for t in windows(duration, win, n):
+        eb = envelope(extract(base, bidx, t, win), hop)
         lo = t - guess - search
-        ed = envelope(extract(donor, didx, lo, win + 2 * search, stretch))
+        ed = envelope(extract(donor, didx, lo, win + 2 * search, stretch), hop)
         r = xcorr(eb, ed)
         if r is None:
             res.append({"t": round(t, 1), "good": False})
             continue
         k, peak, psr = r
-        off = t - (lo + k * HOP / SR)
+        off = t - (lo + k * hop / SR)
         res.append({"t": round(t, 1), "offset": off, "peak": round(peak, 2), "psr": round(psr, 1), "good": psr >= PSR_MIN})
     return res
 
@@ -237,6 +241,25 @@ def pick_ref(bp, dp, base_ref, donor_ref):
     return (base_ref if base_ref is not None else 0), (donor_ref if donor_ref is not None else (do or dr or [0])[0]), how
 
 
+def dense(bp, dp, bref, dref, st):
+    """Fallback when the 16-window pass finds too little: a bel dub vs the original matches only in music and
+    effects (OtGW E09: 3 of the 16 sampled). Non-overlapping 20 s windows on the 1 kHz envelope (E09: 10/31 strong,
+    all at +1.066 s; the 100 Hz one finds 4/30). Accepted only if every strong window lies on one line, there are
+    DENSE_MIN of them and they span DENSE_COVER of the runtime."""
+    n = max(1, min(DENSE_MAX, int((bp["duration"] - DENSE_WIN - 60) // DENSE_WIN)))
+    res = measure(bp["path"], bref, dp["path"], dref, bp["duration"], st, DENSE_WIN, n=n, hop=FINE_HOP)
+    strong = [r for r in res if r["good"]]
+    f = fit(res)
+    off = [r for r in strong if not f or r not in f[2]]
+    cover = (strong[-1]["t"] - strong[0]["t"] + DENSE_WIN) / bp["duration"] if strong else 0.0
+    ok = f is not None and not off and len(strong) >= DENSE_MIN and cover >= DENSE_COVER
+    fs = f"fit offset {f[0]:+.3f}s slope {f[1]:.2e} inliers {len(f[2])}/{len(res)}" if f else "no fit"
+    ws = " ".join(f"{r['t']:.0f}:{r['offset']:+.2f}/{r['psr']}" for r in strong)
+    log(f"dense stretch={st:.7f}: strong {len(strong)}/{len(res)}, {len(off)} off the line, cover {cover:.2f}, {fs}: "
+        f"{'accepted' if ok else 'rejected'} | strong {ws}")
+    return {"stretch": st, "windows": res, "fit": f, "share": len(strong) / len(res), "dense": True} if ok else None
+
+
 def decide(bp, dp, bref, dref, win):
     """Speed check, then offset/slope; returns a verdict dict."""
     ratio = dp["duration"] / bp["duration"]
@@ -275,20 +298,29 @@ def decide(bp, dp, bref, dref, win):
         t = attempt(best["stretch"] * (1 + best["fit"][1]))
         if t["fit"] and len(t["fit"][2]) >= len(best["fit"][2]):
             best = t
+    why = None
+    if not best["fit"]:
+        why = "needs-review: too few good windows"
+    else:
+        inl = best["fit"][2]
+        # quiet windows (no clear peak) are no evidence either way; a strong window off the line is (another cut)
+        strong_out = [r for r in best["windows"] if r["good"] and r not in inl]
+        if len(inl) / len(best["windows"]) < GOOD_SHARE and (strong_out or len(inl) < max(4, len(best["windows"]) / 4)):
+            why = ("needs-review: different cut (offset clusters)" if len(strong_out) >= 2
+                   else "needs-review: too few windows agree")
+    if why and "different cut" not in why:
+        fb = next((d for d in map(lambda st: dense(bp, dp, bref, dref, st), speeds) if d), None)
+        if fb:
+            best, why = fb, None
     v = {"duration_ratio": round(ratio, 5), "stretch": best["stretch"], "windows": best["windows"],
          "good_share": round(best["share"], 2)}
-    if not best["fit"]:
-        v["verdict"] = "needs-review: too few good windows"
-        return v
-    a, b, inl = best["fit"]
-    v.update(offset=a, slope=b, inliers=len(inl))
-    # quiet windows (no clear peak) are no evidence either way; a strong window off the line is (another cut)
-    strong_out = [r for r in best["windows"] if r["good"] and r not in inl]
-    if len(inl) / len(best["windows"]) < GOOD_SHARE and (strong_out or len(inl) < max(4, len(best["windows"]) / 4)):
-        good = [r for r in best["windows"] if r["good"]]
-        outl = [r for r in good if r not in inl]
-        v["verdict"] = ("needs-review: different cut (offset clusters)" if len(outl) >= 2
-                        else "needs-review: too few windows agree")
+    if best.get("dense"):
+        v["dense"] = True
+    if best["fit"]:
+        a, b, inl = best["fit"]
+        v.update(offset=a, slope=b, inliers=len(inl))
+    if why:
+        v["verdict"] = why
         return v
     # 1 ms refine at every agreeing window; the median is the offset, the spread says how sure it is
     fine = [refine(bp["path"], bref, dp["path"], dref, r["t"], a + b * r["t"], best["stretch"]) for r in inl]
