@@ -36,6 +36,9 @@ DENSE_WIN = 20.0   # fallback scan: non-overlapping windows of this length over 
 DENSE_MAX = 120    # at most this many (a 2 h film: one per minute)
 DENSE_MIN = 8      # strong windows needed, all on one line
 DENSE_COVER = 0.6  # share of the runtime they must span
+# a job the user accepted as loosely synced (`requeue ID ready --loose`): no original on either side, dub vs dub
+# (Pettson E01: 5 strong windows at +7.32..+7.35 s, ~35 ms wobble); fewer windows, more drift and spread allowed
+LOOSE_DENSE_MIN, LOOSE_DRIFT, LOOSE_SPREAD = 4, 0.045, 0.045
 
 
 LOG_DIR = os.environ.get("LANGREPACK_LOG_DIR", "/srv/media/Transmission/repack/logs")
@@ -241,7 +244,7 @@ def pick_ref(bp, dp, base_ref, donor_ref):
     return (base_ref if base_ref is not None else 0), (donor_ref if donor_ref is not None else (do or dr or [0])[0]), how
 
 
-def dense(bp, dp, bref, dref, st):
+def dense(bp, dp, bref, dref, st, need=DENSE_MIN):
     """Fallback when the 16-window pass finds too little: a bel dub vs the original matches only in music and
     effects (OtGW E09: 3 of the 16 sampled). Non-overlapping 20 s windows on the 1 kHz envelope (E09: 10/31 strong,
     all at +1.066 s; the 100 Hz one finds 4/30). Accepted only if every strong window lies on one line, there are
@@ -252,7 +255,7 @@ def dense(bp, dp, bref, dref, st):
     f = fit(res)
     off = [r for r in strong if not f or r not in f[2]]
     cover = (strong[-1]["t"] - strong[0]["t"] + DENSE_WIN) / bp["duration"] if strong else 0.0
-    ok = f is not None and not off and len(strong) >= DENSE_MIN and cover >= DENSE_COVER
+    ok = f is not None and not off and len(strong) >= need and cover >= DENSE_COVER
     fs = f"fit offset {f[0]:+.3f}s slope {f[1]:.2e} inliers {len(f[2])}/{len(res)}" if f else "no fit"
     ws = " ".join(f"{r['t']:.0f}:{r['offset']:+.2f}/{r['psr']}" for r in strong)
     log(f"dense stretch={st:.7f}: strong {len(strong)}/{len(res)}, {len(off)} off the line, cover {cover:.2f}, {fs}: "
@@ -260,7 +263,7 @@ def dense(bp, dp, bref, dref, st):
     return {"stretch": st, "windows": res, "fit": f, "share": len(strong) / len(res), "dense": True} if ok else None
 
 
-def decide(bp, dp, bref, dref, win):
+def decide(bp, dp, bref, dref, win, loose=False):
     """Speed check, then offset/slope; returns a verdict dict."""
     ratio = dp["duration"] / bp["duration"]
     if abs(ratio - 1) <= 0.005:
@@ -309,7 +312,7 @@ def decide(bp, dp, bref, dref, win):
             why = ("needs-review: different cut (offset clusters)" if len(strong_out) >= 2
                    else "needs-review: too few windows agree")
     if why and "different cut" not in why:
-        fb = next((d for d in map(lambda st: dense(bp, dp, bref, dref, st), speeds) if d), None)
+        fb = next((d for d in map(lambda st: dense(bp, dp, bref, dref, st, LOOSE_DENSE_MIN if loose else DENSE_MIN), speeds) if d), None)
         if fb:
             best, why = fb, None
     v = {"duration_ratio": round(ratio, 5), "stretch": best["stretch"], "windows": best["windows"],
@@ -333,8 +336,11 @@ def decide(bp, dp, bref, dref, win):
     tf = np.array([r["t"] for r in inl])[keep]
     bf = float(np.polyfit(tf, offs[keep], 1)[0]) if len(tf) >= 2 and np.ptp(tf) > 0 else 0.0
     v["fine_slope"] = bf
-    if abs(bf) * bp["duration"] > MAX_DRIFT:
-        v["verdict"] = f"needs-review: drift {bf * bp['duration'] * 1000:.0f} ms over the film after correction"
+    # loose: dub vs dub wobbles rather than drifts (Pettson E01: 7.306..7.333 s, but its slope over 200 s
+    # extrapolates to 76 ms), so judge the measured range itself
+    drift = float(np.ptp(offs[keep])) if loose else abs(bf) * bp["duration"]
+    if drift > (LOOSE_DRIFT if loose else MAX_DRIFT):
+        v["verdict"] = f"needs-review: drift {drift * 1000:.0f} ms over the film after correction"
         return v
     v["offset"] = float(np.median(offs))
     v["fine_spread_ms"] = round(float(np.median(np.abs(offs - v["offset"]))) * 1000, 1)  # MAD
@@ -461,7 +467,9 @@ def merge(a, report):
     bref, dref, how = pick_ref(bp, dp, a.base_ref, a.donor_ref)
     report["ref"] = {"base": bref, "donor": dref, "pair": how}
     log(f"reference pair: base audio {bref} vs donor audio {dref} ({how})")
-    v = decide(bp, dp, bref, dref, a.window)
+    loose = getattr(a, "loose", False)
+    report["loose"] = loose
+    v = decide(bp, dp, bref, dref, a.window, loose)
     report.update(v)
     detail = (f", offset {v['offset']:+.4f}s, stretch {v['stretch']:.7f}, spread {v.get('fine_spread_ms')} ms, "
               f"{v.get('sync_quality')}") if "offset" in v else ""
@@ -499,7 +507,7 @@ def merge(a, report):
             break
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
-    report["verified"] = (len(good) >= len(chk) / 2 and abs(resid) <= 0.005 and mad <= 0.020)
+    report["verified"] = (len(good) >= len(chk) / 2 and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
     if ref_only and report["verified"]:
         drop = audio(probe(out))[od]["index"]
         keep = [str(st["index"]) for st in audio(probe(out)) if st["index"] != drop]
@@ -1124,7 +1132,7 @@ def work_one(j):
                            donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=30 if "episode" in j else 60, dry_run=False, base_lang=base_lang,
                            base_lang_force=False if bel else j.get("lang_force", False),
-                           base_track_langs=None if bel else j.get("track_langs"))
+                           base_track_langs=None if bel else j.get("track_langs"), loose=j.get("loose", False))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
@@ -1344,7 +1352,9 @@ def cmd_requeue(a):
             print("ready needs the donor's files on disk: " + (", ".join(f for f in files if not os.path.exists(f)) or "none recorded"), file=sys.stderr)
             return 2
         j["merges"] = []  # the crash-retry counter starts fresh
-        save(j, "ready", f"requeued: {a.why}")
+        if a.loose:
+            j["loose"] = True
+        save(j, "ready", f"requeued{' (loose sync accepted)' if a.loose else ''}: {a.why}")
     else:  # retag
         if j.get("donor"):
             print("job has a donor: requeue it as ready or need_rus", file=sys.stderr)
@@ -1800,6 +1810,7 @@ def main():
     m.add_argument("--window", type=float, default=60, help="probe window seconds (60 films, 30 episodes)")
     m.add_argument("--dry-run", action="store_true", help="measure only, no mux")
     m.add_argument("--base-lang", help="language for the base's untagged audio tracks, e.g. bel")
+    m.add_argument("--loose", action="store_true", help="user-accepted loose sync: fewer agreeing windows, up to 45 ms drift/spread")
     m.set_defaults(fn=cmd_merge)
     s = sub.add_parser("search", help="ranked baravik base / RuTracker donor candidates (a human picks)")
     s.add_argument("title", help="original or English title")
@@ -1868,6 +1879,7 @@ def main():
     rq.add_argument("state", choices=["need_rus", "ready", "retag"],
                     help="need_rus: drop the donor (torrent removed), search the next; ready: merge again (donor files on disk); retag: no donor")
     rq.add_argument("why")
+    rq.add_argument("--loose", action="store_true", help="ready: the user accepts a loose sync (dub vs dub, no original): fewer agreeing windows, up to 45 ms drift/spread")
     rq.add_argument("--untry", action="append", metavar="TEXT", help="need_rus: forget tried donors whose title holds TEXT, so the search can take them again")
     rq.set_defaults(fn=cmd_requeue)
     ds = sub.add_parser("drop-season", help="a wrong season pack: remove it, its episodes in review search again")
