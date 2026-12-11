@@ -102,6 +102,9 @@ arr-tools sonarr.episodes.monitor --series 12 --episode S01E01 --episode S01E02E
                                        # only those episodes; refuses any not in that series
 arr-tools sonarr.episodes.search --series 12 --episode S01E05 [--episode ...]
                                        # Sonarr searches its indexers and grabs per profile; poll sonarr.command --id
+                                       # Rejects season packs: when releases are whole seasons (RuTracker
+                                       # "S1E1-12 of 12"), use sonarr.season.search
+arr-tools sonarr.season.search --series 12 --season 1   # one whole season, season packs too; poll sonarr.command --id
 arr-tools sonarr.series.monitor --series 12 --monitored true|false   # series flag only; automatic search needs it true
 arr-tools sonarr.queue
 arr-tools sonarr.queue.remove --id 123 [--id ...]   # same as radarr.queue.remove

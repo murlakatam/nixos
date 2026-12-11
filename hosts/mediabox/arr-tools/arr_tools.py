@@ -948,6 +948,19 @@ def op_sonarr_episodes_search(sonarr, args):
     return {"series": sid, "episodeIds": ids, "command": pick(cmd, "id", "name", "status")}
 
 
+def op_sonarr_season_search(sonarr, args):
+    """Sonarr SeasonSearch: one whole season of one series, so season packs qualify (an episode search
+    rejects them). Sonarr grabs per profile."""
+    sid = positive_int(args, "series")
+    season = args.get("season")
+    seasons = {e.get("seasonNumber") for e in sonarr.get("episode", seriesId=sid)}
+    if not isinstance(season, int) or isinstance(season, bool) or season not in seasons:
+        raise OpError(f"season must be one of series {sid}'s seasons: {sorted(seasons)}")
+    cmd = sonarr.post("command", {"name": "SeasonSearch", "seriesId": sid, "seasonNumber": season})
+    log(f"sonarr.season.search series {sid} season {season}, command {cmd.get('id')}")
+    return {"series": sid, "season": season, "command": pick(cmd, "id", "name", "status")}
+
+
 def set_series_monitored(sonarr, sid, monitored):
     """PUT the series back as Sonarr returned it, only `monitored` changed (seasons and episodes untouched)."""
     s = sonarr.get(f"series/{sid}")
@@ -1210,6 +1223,7 @@ OPS = {
     "sonarr.episodes": ("sonarr", op_sonarr_episodes),
     "sonarr.episodes.monitor": ("sonarr", op_sonarr_episodes_monitor),
     "sonarr.episodes.search": ("sonarr", op_sonarr_episodes_search),
+    "sonarr.season.search": ("sonarr", op_sonarr_season_search),
     "sonarr.series.monitor": ("sonarr", op_sonarr_series_monitor),
     "sonarr.queue": ("sonarr", op_sonarr_queue),
     "sonarr.manual-import.scan": ("sonarr", op_sonarr_manual_import_scan),
@@ -1385,6 +1399,9 @@ def main():
     s = sub.add_parser("sonarr.episodes.search", help="Sonarr searches and grabs the given episodes (command id)")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--episode", dest="episodes", action="append", required=True, help="S01E02[E03] (repeatable)")
+    s = sub.add_parser("sonarr.season.search", help="Sonarr searches one whole season (season packs too) and grabs (command id)")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--season", type=int, required=True)
     s = sub.add_parser("sonarr.series.monitor", help="series-level monitored flag (episodes untouched)")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--monitored", required=True, choices=["true", "false"])
