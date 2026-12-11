@@ -490,7 +490,10 @@ class Handler(BaseHTTPRequestHandler):
         if rc == 75:
             out = "The queue is busy (the timer is running, a merge can take a few minutes): try again shortly."
         title = (job or {}).get("title") or jid
-        FLASH[:] = [(rc == 0, f"{title}: {a} {'done' if rc == 0 else 'failed'}" + (f"\n{out[-600:]}" if out else ""))]
+        if rc == 0:
+            FLASH[:] = [(True, f"{title}: {DONE.get(a, a + ' done')}")]
+        else:
+            FLASH[:] = [(False, f"{title}: {a} failed" + (f"\n{out[-600:]}" if out else ""))]
         self.back()
 
     def back(self):
@@ -504,6 +507,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # unix socket: no client address; journald adds the time
         sys.stderr.write((fmt % args) + "\n")
+
+
+DONE = {  # what a button did, for the message after it
+    "next": "now first in the queue",
+    "up": "moved up one place in the queue",
+    "down": "moved down one place in the queue",
+    "snext": "season now first in the queue",
+    "sup": "season moved up one place in the queue",
+    "sdown": "season moved down one place in the queue",
+    "nudge": "the stuck download gets restarted at the next timer run (within 15 min)",
+    "exempt": "put on the exceptions list",
+    "unexempt": "taken off the exceptions list",
+    "answer": "answer sent; it reaches the agent's tab in a few seconds",
+    "investigate": ("investigation requested. An agent starts within a minute in a tab of Herdr's 'investigations'"
+                    " space; this card then shows 'investigating · tN'. It may ask you a question here."),
+}
 
 
 def tab_in(url):

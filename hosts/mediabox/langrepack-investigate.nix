@@ -20,7 +20,12 @@ in {
       Install.WantedBy = ["default.target"];
     };
     services.langrepack-investigate = {
-      Unit.Description = "langrepack: start the oldest requested investigation (one at a time)";
+      Unit = {
+        Description = "langrepack: start the oldest requested investigation (one at a time)";
+        # the timer saves many job files in a burst; systemd's default start limit (5 in 10 s) then failed the path
+        # unit for good (unit-start-limit-hit) and web requests sat unseen. A run with nothing to do takes a moment.
+        StartLimitIntervalSec = 0;
+      };
       Service = {
         Type = "oneshot";
         ExecStart = "${investigate}/bin/langrepack-investigate --pending";
