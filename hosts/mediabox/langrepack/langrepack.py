@@ -290,13 +290,20 @@ def decide(bp, dp, bref, dref, win):
         v["verdict"] = ("needs-review: different cut (offset clusters)" if len(outl) >= 2
                         else "needs-review: too few windows agree")
         return v
-    if abs(b) * bp["duration"] > MAX_DRIFT:
-        v["verdict"] = f"needs-review: drift {b * bp['duration'] * 1000:.0f} ms over the film after correction"
-        return v
     # 1 ms refine at every agreeing window; the median is the offset, the spread says how sure it is
     fine = [refine(bp["path"], bref, dp["path"], dref, r["t"], a + b * r["t"], best["stretch"]) for r in inl]
     v["fine"] = [{"t": r["t"], "offset": round(o, 4), "corr": round(c, 2)} for r, (o, c) in zip(inl, fine)]
     offs = np.array([o for o, _ in fine])
+    # drift on the 1 ms offsets: the coarse ones step by HOP/SR (10 ms), so one step across a few inliers
+    # reads as ~17 ms over an 11-min episode (Over the Garden Wall E03: six windows at -0.83/-0.84 s)
+    # a refine that found nothing (E03 t=532: corr 0.04, 51 ms off the other five, which agree within 1 ms) is no evidence
+    keep = np.abs(offs - np.median(offs)) <= TOL / 2
+    tf = np.array([r["t"] for r in inl])[keep]
+    bf = float(np.polyfit(tf, offs[keep], 1)[0]) if len(tf) >= 2 and np.ptp(tf) > 0 else 0.0
+    v["fine_slope"] = bf
+    if abs(bf) * bp["duration"] > MAX_DRIFT:
+        v["verdict"] = f"needs-review: drift {bf * bp['duration'] * 1000:.0f} ms over the film after correction"
+        return v
     v["offset"] = float(np.median(offs))
     v["fine_spread_ms"] = round(float(np.median(np.abs(offs - v["offset"]))) * 1000, 1)  # MAD
     # tight: windows agree within a frame-ish; loose: a human may need the player's audio offset (Howl's ОРТ: 23 ms, "slight delay")
