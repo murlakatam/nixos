@@ -39,6 +39,10 @@ DENSE_COVER = 0.6  # share of the runtime they must span
 # a job the user accepted as loosely synced (`requeue ID ready --loose`): no original on either side, dub vs dub
 # (Pettson E01: 5 strong windows at +7.32..+7.35 s, ~35 ms wobble); fewer windows, more drift and spread allowed
 LOOSE_DENSE_MIN, LOOSE_DRIFT, LOOSE_SPREAD = 4, 0.045, 0.045
+# verify: a window with corr below this found nothing (bel dub vs the original in dialogue: 0.02-0.06, its peak lands
+# anywhere in +/-SPAN); with VERIFY_CONF_MIN such windows or more, only they count (OtGW E09: the 4-5 windows over
+# 0.19 at 0 ms, outvoted by 11 noise windows -> median 45 ms, exit 4). Fewer (dub vs dub, Pettson): all windows, as before
+VERIFY_CORR, VERIFY_CONF_MIN = 0.1, 3
 
 
 LOG_DIR = os.environ.get("LANGREPACK_LOG_DIR", "/srv/media/Transmission/repack/logs")
@@ -325,16 +329,31 @@ def decide(bp, dp, bref, dref, win, loose=False):
     if why:
         v["verdict"] = why
         return v
+
     # 1 ms refine at every agreeing window; the median is the offset, the spread says how sure it is
-    fine = [refine(bp["path"], bref, dp["path"], dref, r["t"], a + b * r["t"], best["stretch"]) for r in inl]
+    def fine_at(st):
+        fine = [refine(bp["path"], bref, dp["path"], dref, r["t"], a + b * r["t"], st) for r in inl]
+        offs = np.array([o for o, _ in fine])
+        # drift on the 1 ms offsets: the coarse ones step by HOP/SR (10 ms), so one step across a few inliers
+        # reads as ~17 ms over an 11-min episode (Over the Garden Wall E03: six windows at -0.83/-0.84 s)
+        # a refine that found nothing (E03 t=532: corr 0.04, 51 ms off the other five, which agree within 1 ms) is no evidence
+        keep = np.abs(offs - np.median(offs)) <= TOL / 2
+        tf = np.array([r["t"] for r in inl])[keep]
+        bf = float(np.polyfit(tf, offs[keep], 1)[0]) if len(tf) >= 2 and np.ptp(tf) > 0 else 0.0
+        return fine, offs, keep, bf
+
+    st = best["stretch"]
+    fine, offs, keep, bf = fine_at(st)
+    # the drift correction above came from the coarse slope, i.e. from 10 ms steps too: OtGW E08's +4.1e-5 was one,
+    # its 1 ms offsets at that stretch then drift -4.0e-5 (verify of the merged file: +7 -> -10 ms). Redo it from the
+    # 1 ms slope; a correction under MAX_DRIFT over the film is none (constant)
+    if not loose and abs(bf) * bp["duration"] > MAX_DRIFT and abs(st - 1) < 0.01:
+        st2 = st * (1 + bf)
+        st2 = 1.0 if abs(st2 - 1) * bp["duration"] <= MAX_DRIFT else st2
+        log(f"fine slope {bf:.2e} at stretch {st:.7f}: re-measure at {st2:.7f}")
+        st, (fine, offs, keep, bf) = st2, fine_at(st2)
+        v["stretch"] = st
     v["fine"] = [{"t": r["t"], "offset": round(o, 4), "corr": round(c, 2)} for r, (o, c) in zip(inl, fine)]
-    offs = np.array([o for o, _ in fine])
-    # drift on the 1 ms offsets: the coarse ones step by HOP/SR (10 ms), so one step across a few inliers
-    # reads as ~17 ms over an 11-min episode (Over the Garden Wall E03: six windows at -0.83/-0.84 s)
-    # a refine that found nothing (E03 t=532: corr 0.04, 51 ms off the other five, which agree within 1 ms) is no evidence
-    keep = np.abs(offs - np.median(offs)) <= TOL / 2
-    tf = np.array([r["t"] for r in inl])[keep]
-    bf = float(np.polyfit(tf, offs[keep], 1)[0]) if len(tf) >= 2 and np.ptp(tf) > 0 else 0.0
     v["fine_slope"] = bf
     # loose: dub vs dub wobbles rather than drifts (Pettson E01: 7.306..7.333 s, but its slope over 200 s
     # extrapolates to 76 ms), so judge the measured range itself
@@ -346,7 +365,6 @@ def decide(bp, dp, bref, dref, win, loose=False):
     v["fine_spread_ms"] = round(float(np.median(np.abs(offs - v["offset"]))) * 1000, 1)  # MAD
     # tight: windows agree within a frame-ish; loose: a human may need the player's audio offset (Howl's ОРТ: 23 ms, "slight delay")
     v["sync_quality"] = "tight" if v["fine_spread_ms"] <= 5 else "loose"
-    st = best["stretch"]
     v["verdict"] = "constant" if st == 1.0 else ("pal" if abs(st - 1) > 0.01 else "drift-corrected")
     return v
 
@@ -492,6 +510,9 @@ def merge(a, report):
             chk = verify(out, ob, od, bp["duration"])
             # a peak at the edge of the +/-SPAN search means no match in that window
             good = [r["residual"] for r in chk if abs(r["residual"]) < SPAN - 0.01]
+            conf = [r["residual"] for r in chk if abs(r["residual"]) < SPAN - 0.01 and r["corr"] >= VERIFY_CORR]
+            need = VERIFY_CONF_MIN if len(conf) >= VERIFY_CONF_MIN else len(chk) / 2
+            good = conf if len(conf) >= VERIFY_CONF_MIN else good
             resid = float(np.median(good)) if good else None
             mad = float(np.median(np.abs(np.array(good) - resid))) if good else None
             report[f"verify_{attempt}"] = {"sync_ms": int(round(offset * 1000)), "windows": chk,
@@ -499,7 +520,7 @@ def merge(a, report):
                                            "spread_ms": None if mad is None else round(mad * 1000, 1)}
             log(f"verify {attempt} (sync {int(round(offset * 1000))} ms): residual "
                 f"{report[f'verify_{attempt}']['residual_ms']} ms, spread {report[f'verify_{attempt}']['spread_ms']} ms, "
-                f"{len(good)}/{len(chk)} windows matched")
+                f"{len(good)}/{len(chk)} windows matched{' (corr >= %.2f)' % VERIFY_CORR if need == VERIFY_CONF_MIN else ''}")
             # a constant container shift (e.g. AAC priming) shows as one residual everywhere: fix once
             if resid is not None and abs(resid) > 0.003 and attempt == 1:
                 offset += resid
@@ -507,7 +528,7 @@ def merge(a, report):
             break
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
-    report["verified"] = (len(good) >= len(chk) / 2 and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
+    report["verified"] = (len(good) >= need and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
     if ref_only and report["verified"]:
         drop = audio(probe(out))[od]["index"]
         keep = [str(st["index"]) for st in audio(probe(out)) if st["index"] != drop]
