@@ -1391,11 +1391,14 @@ def cmd_remerge(a):
 
 
 def cmd_requeue(a):
-    """Send a job in review back into the queue after a fix: need_rus (next donor), ready (merge again) or retag."""
+    """Send a job in review back into the queue after a fix: need_rus (next donor), ready (merge again) or retag.
+    need_rus also drops a donor still downloading (a dead torrent: no metadata for hours)."""
     (j,) = load_jobs([a.id]) or [None]
-    if not j or j["state"] != "review":
-        print("no such job in review", file=sys.stderr)
+    if not j or not (j["state"] == "review" or (j["state"] == "donor_download" and a.state == "need_rus")):
+        print("no such job in review (or donor_download, for need_rus)", file=sys.stderr)
         return 2
+    if a.loose:
+        j["loose"] = True  # need_rus: the next donor's merge too (Alien: the user accepts the Goskino VO's ~40 ms)
     if a.state == "need_rus":
         j.pop("choice", None)
         for u in a.untry or []:  # a donor that never really got tested (lost to a bug): search may take it again
@@ -1409,8 +1412,6 @@ def cmd_requeue(a):
             print("ready needs the donor's files on disk: " + (", ".join(f for f in files if not os.path.exists(f)) or "none recorded"), file=sys.stderr)
             return 2
         j["merges"] = []  # the crash-retry counter starts fresh
-        if a.loose:
-            j["loose"] = True
         save(j, "ready", f"requeued{' (loose sync accepted)' if a.loose else ''}: {a.why}")
     else:  # retag
         if j.get("donor"):
@@ -1941,7 +1942,7 @@ def main():
     rq.add_argument("state", choices=["need_rus", "ready", "retag"],
                     help="need_rus: drop the donor (torrent removed), search the next; ready: merge again (donor files on disk); retag: no donor")
     rq.add_argument("why")
-    rq.add_argument("--loose", action="store_true", help="ready: the user accepts a loose sync (dub vs dub, no original): fewer agreeing windows, up to 45 ms drift/spread")
+    rq.add_argument("--loose", action="store_true", help="ready or need_rus: the user accepts a loose sync (dub vs dub, no original): fewer agreeing windows, up to 45 ms drift/spread")
     rq.add_argument("--untry", action="append", metavar="TEXT", help="need_rus: forget tried donors whose title holds TEXT, so the search can take them again")
     rq.set_defaults(fn=cmd_requeue)
     ds = sub.add_parser("drop-season", help="a wrong season pack: remove it, its episodes in review search again")

@@ -38,7 +38,8 @@ langrepack drop-season <Show.Sxx> <why>  # a wrong season pack (other show, sequ
 langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a fix: next donor (this one's torrent
                                   # is removed) / merge again (donor files on disk) / retag (jobs with no donor)
                                   # need_rus --untry "TEXT": forget tried donors whose title holds TEXT (never really tested)
-                                  # ready --loose: the user accepts a loose sync (dub vs dub, no original): >=4 windows, <=45 ms
+                                  # --loose (ready, or need_rus for the next donor): the user accepts a loose sync: >=4 windows, <=45 ms
+                                  # need_rus also works on a donor_download job (drops a dead torrent)
 langrepack remerge <id> "why" [--base /srv/media/Transmission/repack/.replaced/...]  # a done job again from its original (kept a week), e.g. after a sync fix; needs the donor on disk
 langrepack investigating <id> --terminal tN ["what"] | --request ["what"] | --clear ["outcome"]  # card mark; --request: the web button
 langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a question on the card (needs an investigation);
