@@ -14,6 +14,7 @@ Only user `eugene` may call it. Every call is logged: `journalctl -u arr-tools`.
 ```sh
 arr-tools radarr.movie --tmdb 417859 | --id 66  # --id = movieId from radarr.queue; list (0 or 1 items): id, title, year, path, hasFile,
                                        # qualityProfile(+Id), movieFile {relativePath, size, quality, languages}
+arr-tools radarr.lookup --term "Lost in Starlight"  # TMDB via Radarr: title, originalTitle, year, tmdbId, inRadarr
 arr-tools radarr.queue                 # {totalRecords, records: [id, movieId, title, status,
                                        # trackedDownloadState, statusMessages, downloadId, outputPath, ...]}
 arr-tools transmission.list [--name puss]  # list: id, name, status (text), percentDone, sizeWhenDone,
@@ -34,6 +35,9 @@ arr-tools radarr.manual-import.scan --folder /srv/media/Transmission/complete/<t
 ```sh
 arr-tools radarr.manual-import --movie 27 --folder <dir> --file <path from the scan> [--file ...]
 arr-tools radarr.rescan --movie 27
+arr-tools radarr.add-movie --tmdb <tmdbId> --profile "HD - 720p/1080p" --root /srv/media/Media/Movies/Kids
+                                       # monitored, NO search; a wrong profile/root lists the valid ones
+arr-tools radarr.search --movie 27     # Radarr searches its indexers and grabs per profile; poll radarr.command --id
 arr-tools plex.scan --path "/srv/media/Media/Movies/Kids/Puss In Boots (2011)"
 arr-tools radarr.queue.remove --id 123 [--id ...]   # drop stale queue items (e.g. importBlocked after a
                                        # manual import): torrent + data stay, no blocklist. One id drops
