@@ -39,7 +39,10 @@ place_tab() {
     res=$(jq -nc --argjson v "$new" --argjson ver "$ver" \
       '{jsonrpc: "2.0", id: 2, method: "doc.set", params: {name: "herdr-app", value: $v, version: $ver}}' |
       timeout 10 hc connect | jq -c 'select(.id == 2)')
-    jq -e '.result' <<<"$res" >/dev/null && return 0
+    if jq -e '.result' <<<"$res" >/dev/null; then # herdr.tab ties the terminal to its tab, as the app's own do
+      hc label "$t" "herdr.tab=$tb" >/dev/null
+      return 0
+    fi
     jq -e '.error.data.kind == "conflict"' <<<"$res" >/dev/null || return 1
   done
   return 1
