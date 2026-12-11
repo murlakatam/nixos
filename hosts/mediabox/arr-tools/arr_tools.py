@@ -205,6 +205,49 @@ def op_radarr_movie(radarr, args):
     return out
 
 
+def op_radarr_lookup(radarr, args):
+    """Search TMDB through Radarr (to find the tmdb id for add-movie)."""
+    term = args.get("term")
+    if not isinstance(term, str) or not term.strip():
+        raise OpError("term must be a non-empty string")
+    return [{**pick(m, "title", "originalTitle", "year", "tmdbId", "imdbId", "runtime", "status"),
+             "inRadarr": bool(m.get("id"))}
+            for m in radarr.get("movie/lookup", term=term)[:25]]
+
+
+def op_radarr_add_movie(radarr, args):
+    """Add by TMDB id with an existing quality profile and root folder; monitored, no search
+    (radarr.search grabs; files can also come from manual import)."""
+    tmdb = positive_int(args, "tmdb")
+    profiles = {str(p.get("name")): p.get("id") for p in radarr.get("qualityprofile")}
+    roots = [str(r.get("path", "")).rstrip("/") for r in radarr.get("rootfolder")]
+    profile, root = args.get("profile"), args.get("root")
+    if profile not in profiles:
+        raise OpError(f"unknown profile {profile!r}; known: {sorted(profiles)}")
+    if not isinstance(root, str) or root.rstrip("/") not in roots:
+        raise OpError(f"unknown root folder {root!r}; known: {roots}")
+    if radarr.get("movie", tmdbId=tmdb):
+        raise OpError(f"tmdb {tmdb} is already in Radarr (see radarr.movie)")
+    found = [m for m in radarr.get("movie/lookup", term=f"tmdb:{tmdb}") if m.get("tmdbId") == tmdb]
+    if not found:
+        raise OpError(f"tmdb {tmdb} not found by Radarr's lookup")
+    body = {**found[0], "qualityProfileId": profiles[profile], "rootFolderPath": root.rstrip("/"),
+            "monitored": True, "minimumAvailability": "released",
+            "addOptions": {"monitor": "movieOnly", "searchForMovie": False}}
+    m = radarr.post("movie", body)
+    log(f"radarr.add-movie tmdb {tmdb} -> movie {m.get('id')}")
+    return {**pick(m, "id", "title", "year", "tmdbId", "monitored", "path"), "qualityProfile": profile}
+
+
+def op_radarr_search(radarr, args):
+    """Radarr MoviesSearch for one movie (its indexers, its profile, it grabs)."""
+    mid = positive_int(args, "movie")
+    radarr.get(f"movie/{mid}")  # unknown id -> error here, not a silent no-op command
+    cmd = radarr.post("command", {"name": "MoviesSearch", "movieIds": [mid]})
+    log(f"radarr.search movie {mid}, command {cmd.get('id')}")
+    return {"movie": mid, "command": pick(cmd, "id", "name", "status")}
+
+
 def op_radarr_queue(radarr, args):
     q = radarr.get("queue", pageSize=500, includeUnknownMovieItems="true")
     out = []
@@ -1196,6 +1239,9 @@ def op_sonarr_move(m, args):
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
+    "radarr.lookup": ("radarr", op_radarr_lookup),
+    "radarr.add-movie": ("radarr", op_radarr_add_movie),
+    "radarr.search": ("radarr", op_radarr_search),
     "radarr.queue": ("radarr", op_radarr_queue),
     "radarr.queue.remove": ("radarr", op_queue_remove),
     "sonarr.queue.remove": ("sonarr", op_queue_remove),
@@ -1329,6 +1375,14 @@ def main():
     g = m.add_mutually_exclusive_group(required=True)
     g.add_argument("--tmdb", type=int)
     g.add_argument("--id", type=int, help="Radarr's movie id (movieId in radarr.queue)")
+    m = sub.add_parser("radarr.lookup", help="search TMDB through Radarr: title, year, tmdbId, inRadarr")
+    m.add_argument("--term", required=True)
+    m = sub.add_parser("radarr.add-movie", help="add a movie by TMDB id (monitored, no search)")
+    m.add_argument("--tmdb", type=int, required=True)
+    m.add_argument("--profile", required=True, help="quality profile name (an error lists them)")
+    m.add_argument("--root", required=True, help="Radarr root folder (an error lists them)")
+    m = sub.add_parser("radarr.search", help="Radarr searches and grabs one movie (command id)")
+    m.add_argument("--movie", type=int, required=True, help="Radarr's movie id")
     sub.add_parser("radarr.queue", help="Radarr download queue")
     for arr in ("radarr", "sonarr"):
         s = sub.add_parser(f"{arr}.queue.remove", help=f"drop items from {arr}'s queue; the torrent and its data stay, no blocklist")
