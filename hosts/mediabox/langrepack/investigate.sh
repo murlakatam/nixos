@@ -19,6 +19,37 @@ mark() { # langrepack investigating|ask ..., retried while the timer holds the q
   return 75
 }
 
+# Put terminal $1 in the space as a tab named $2, in mediabox's Herdr layout (the core's "herdr-app" doc, which
+# the app on the laptop and the phone shows). A label alone only makes the app show a tab while it is connected,
+# and nothing saves it: tabs went missing (2026-12-11). Versioned write, retried on a conflict with the app.
+place_tab() {
+  local t=$1 n=$2 got ver new res tb
+  for _ in 1 2 3 4 5; do
+    got=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"doc.get","params":{"name":"herdr-app"}}' |
+      timeout 10 hc connect | jq -c 'select(.id == 1) | .result') || return 1
+    ver=$(jq '.version' <<<"$got")
+    tb=tb$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    new=$(jq -c --arg sp "$space" --arg t "$t" --arg n "$n" --arg tb "$tb" --arg p "p${tb:2}" '.value
+      | if any(.spaces[]?; .id == $sp) | not then error("no space \($sp) in the layout")
+        elif any(.. | objects | select(has("terminal")); .terminal == $t) then empty
+        else .spaces |= map(if .id == $sp then .tabs += [{id: $tb, name: $n,
+          root: {id: $tb, type: "row", children: [{id: $p, type: "block", content: {terminal: $t}}]}}] else . end) end' <<<"$got") ||
+      return 1
+    [[ -n $new ]] || return 0 # already has a tab
+    res=$(jq -nc --argjson v "$new" --argjson ver "$ver" \
+      '{jsonrpc: "2.0", id: 2, method: "doc.set", params: {name: "herdr-app", value: $v, version: $ver}}' |
+      timeout 10 hc connect | jq -c 'select(.id == 2)')
+    jq -e '.result' <<<"$res" >/dev/null && return 0
+    jq -e '.error.data.kind == "conflict"' <<<"$res" >/dev/null || return 1
+  done
+  return 1
+}
+
+if [[ ${1:-} == --place ]]; then # langrepack-investigate --place <terminal> <name>: give an agent its lost tab back
+  place_tab "${2:?terminal}" "${3:?tab name}" || { echo "could not add the tab" >&2; exit 1; }
+  exit 0
+fi
+
 pending=0
 if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the oldest request from the web page, if any
   pending=1
@@ -120,22 +151,7 @@ if [[ -z $addr || $addr == null ]]; then
   exit 1
 fi
 
-rename_tab() { # best effort: the app names a labelled terminal's tab by number; only the app can rename it
-  local me tab
-  me=$(hostname)
-  hc machine ls --json | jq -e '.machines[] | select(.name == "proartp16" and .state == "connected")' >/dev/null || return 0
-  for _ in $(seq 10); do # the app adds the tab when it sees the terminal: a few seconds
-    tab=$(timeout 20 hc exec --on proartp16 'herdr-app ls' 2>/dev/null |
-      jq -r --arg t "$me/$addr" 'first(.spaces[].tabs[] | select(any(.terminals[]; .terminal == $t)) | .id) // empty' || true)
-    if [[ -n $tab ]]; then
-      timeout 20 hc exec --on proartp16 "herdr-app do tab.rename --id $tab --name $name" >/dev/null 2>&1 || true
-      return 0
-    fi
-    sleep 3
-  done
-}
-
-rename_tab
+place_tab "$addr" "$name" || echo "warning: $name ($addr) runs, but its tab could not be added to the layout" >&2
 if mark investigating "$id" --terminal "$addr" "$note"; then
   echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
   exit 0
