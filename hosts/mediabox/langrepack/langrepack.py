@@ -1100,6 +1100,9 @@ def swap(j, out, st):
     if err:
         return save(j, "review", f"swap refused, library unchanged: {err}")
     _, perr = arr("plex.scan", "--path", os.path.dirname(j["path"]))
+    # the library name may change (.mp4 -> .mkv); the original stays a week under .replaced (`remerge` uses it)
+    j["path"], j["kept_at"] = r["new"]["path"], r["old"]["keptAt"]
+    j.pop("remerge_base", None)
     j["swapped"] = int(time.time())
     note = f"in library (inode {r['new']['inode']}), old kept at {r['old']['keptAt']}"
     save(j, "swapped", note + (f"; plex.scan failed: {perr}" if perr else ""))
@@ -1112,13 +1115,15 @@ def work_one(j):
     out_dir = os.path.join(OUT_DIR, j["id"])
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(j["path"]))[0] + ".mkv")
+    if os.path.lexists(out):
+        os.remove(out)  # a done job's old output is the library file's other link: never write into it
     if j["state"] == "retag":
         p = apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False), j.get("track_langs"))
         if not needs_retag(p) and not any(s.get("lang_set") for s in audio(p)):
             return save(j, "done", "order and flags already right")
         retag(p, out)
         return swap(j, out, st)
-    base, base_lang = j["path"], j.get("lang")
+    base, base_lang = j.get("remerge_base") or j["path"], j.get("lang")
     if j.get("bel_base"):
         base, base_lang = j["bel_base"]["files"][0], "bel"  # every baravik rip is Belarusian (untagged tracks too)
         pick, why = pick_library_rus(j, probe(base))
@@ -1351,6 +1356,33 @@ def cmd_ask(a):
             return 2
         j["question"] = {"q": a.text, "options": a.option or [], "t": int(time.time()), "terminal": j["investigation"]["terminal"]}
         save(j, None, f"question: {a.text}")
+    return 0
+
+
+def cmd_remerge(a):
+    """A done job merged again from its original (kept a week under .replaced), e.g. after a sync fix; the timer
+    merges, verifies and swaps it in place of the current library file as usual."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] != "done":
+        print("no such done job", file=sys.stderr)
+        return 2
+    base = a.base or j.get("kept_at")
+    replaced = os.path.join(os.path.dirname(OUT_DIR), ".replaced")
+    if not base or not os.path.isfile(base) or not os.path.realpath(base).startswith(replaced + "/"):
+        print(f"original not found under {replaced} (pass --base)", file=sys.stderr)
+        return 2
+    files = (j.get("donor") or {}).get("files") or []
+    if j.get("bel_base") or not files or not all(os.path.exists(f) for f in files + ([j["choice"]] if j.get("choice") else [])):
+        print("remerge needs the donor's files on disk (and no baravik base)", file=sys.stderr)
+        return 2
+    if not os.path.exists(j["path"]):  # swapped before the job tracked the new name
+        mkv = os.path.splitext(j["path"])[0] + ".mkv"
+        if not os.path.exists(mkv):
+            print(f"library file not found: {j['path']}", file=sys.stderr)
+            return 2
+        j["path"] = mkv
+    j["remerge_base"], j["merges"] = base, []
+    save(j, "ready", f"remerge from {os.path.basename(base)}: {a.why}")
     return 0
 
 
@@ -1895,6 +1927,11 @@ def main():
     ak.add_argument("--answer", action="store_true", help="answer the open question (the web page)")
     ak.add_argument("--clear", action="store_true", help="close the question (answer delivered, or asked in the tab)")
     ak.set_defaults(fn=cmd_ask)
+    rm = sub.add_parser("remerge", help="merge a done job again from its original under .replaced (kept a week), then swap")
+    rm.add_argument("id")
+    rm.add_argument("why")
+    rm.add_argument("--base", help="the original under repack/.replaced (default: the one the last swap kept)")
+    rm.set_defaults(fn=cmd_remerge)
     rq = sub.add_parser("requeue", help="a job in review back into the queue after a fix")
     rq.add_argument("id")
     rq.add_argument("state", choices=["need_rus", "ready", "retag"],
@@ -1940,7 +1977,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "priority", "recheck-bel", "alt", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         import fcntl
         os.makedirs(JOBS, exist_ok=True)
