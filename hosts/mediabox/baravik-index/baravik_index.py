@@ -3,6 +3,8 @@
 Slice 1: crawl the media forums' listings and topic pages into SQLite + FTS5; search it from the CLI.
 Slice 2: enrich: Claude Haiku normalises each new or retitled topic (English / original / Russian /
 Belarusian titles, kind, year, season); the names are searchable too.
+Slice 3: serve: a Torznab feed on 127.0.0.1 for Prowlarr, next to the Cardigann "Baravik" indexer (a fallback
+for when the forum search misses). One item per topic, its newest magnet; titles end in " Baravik".
 crawl walks each forum newest-first (listings are ordered by last post) and stops at the first page with
 nothing new; a topic is (re)fetched when its last post changed. Every 7 days the walk covers all pages and
 marks topics that vanished from the listings as gone. Resumable: an interrupted crawl continues next run.
@@ -12,6 +14,8 @@ URL with a query string (a passkey) is never stored.
 import argparse
 import base64
 import datetime
+import email.utils
+import http.server
 import json
 import os
 import re
@@ -22,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from xml.sax.saxutils import escape, quoteattr
 
 from bs4 import BeautifulSoup
 
@@ -426,6 +431,183 @@ def cmd_show(a):
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
+# --- Torznab (slice 3) ----------------------------------------------------------------------------------------
+CAT_MOVIE, CAT_TV = 2000, 5000
+RSS_ITEMS = 50
+QUALITY = [  # (pattern in the forum title or the first post's "Якасць", release-name token)
+    (r"\bBD-?Remux|\bRemux", "BDRemux"), (r"\bBlu-?Ray\b(?!-?Rip)", "BluRay"), (r"\bBD-?Rip|\bBlu-?Ray-?Rip", "BDRip"),
+    (r"\bWEB-?DL", "WEB-DL"), (r"\bWEB-?Rip", "WEBRip"), (r"\b(?:HDTV|SAT|TV)-?Rip|\bHDTV\b", "HDTV"),
+    (r"\bHD-?Rip", "HDRip"), (r"\bDVD-?Rip", "DVDRip"), (r"\bDVD(?:-?[59])?\b", "DVD"),
+]
+RES = [(r"\b(?:2160p|4k|uhd)\b", "2160p"), (r"\b1080[pi]\b", "1080p"), (r"\b720p\b", "720p"), (r"\b(?:576|480)p\b", "480p")]
+
+
+def release_quality(title, body):
+    """('WEB-DL', '1080p', size bytes) from the forum title, else the first post (as baravik.yml does)."""
+    qline = re.search(r"Якас(?:ьць|ць)(?:\s+відэа)?\s*:\s*([^\n]{1,60})", body)
+    src = next((tok for pat, tok in QUALITY if re.search(pat, title, re.I)), None)
+    if not src and qline:
+        src = next((tok for pat, tok in QUALITY if re.search(pat, qline.group(1), re.I)), None)
+    res = next((tok for pat, tok in RES if re.search(pat, title, re.I)), None)
+    m = re.search(r"Відэа\s*:[^:\n]{0,60}?\b(\d{3,4})\s*[xх×]\s*(\d{3,4})", body)
+    if not res and m:
+        w = int(m.group(1))
+        res = "2160p" if w >= 3600 else "1080p" if w >= 1700 else "720p" if w >= 1100 else None
+    size = 0
+    m = re.search(r"Памер\s*:\s*~?\s*(\d+(?:[.,]\d+)?)\s*([kmgt])[iі]?[bб]|Памер\s*:\s*~?\s*(\d+(?:[.,]\d+)?)\s*([кмгт])[iі]?[бb]",
+                  body, re.I)
+    if m and not re.match(r"\s*-\s*(?:\d|сер|эп)", body[m.end():]):
+        num, unit = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        unit = {"к": "k", "м": "m", "г": "g", "т": "t"}.get(unit.lower(), unit.lower())
+        size = int(float(num.replace(",", ".")) * 1024 ** "kmgt".index(unit) * 1024)
+    return src, res, size
+
+
+def latin(s):
+    return bool(s) and not re.search(r"[^\x00-ɏ]", s)
+
+
+def release_title(row):
+    """A name the Radarr/Sonarr parser reads: 'Name Year [S01] Quality Res Baravik'."""
+    title, body, kind, year, season, en, orig, alts = row
+    alts = json.loads(alts or "[]")
+    name = en or (orig if latin(orig) else "") or next((a for a in alts if latin(a)), "")
+    if not name:  # not named yet: the forum title's Latin segment, else its transliteration
+        segs = [x.strip() for x in title.split("/")]
+        name = next((x for x in segs if latin(x) and re.search(r"[A-Za-z]{2}", x)), "") or translit(segs[0])
+    name = re.sub(r"[\[\](){}/,;+|«»\"]", " ", name)
+    if not season and kind != "movie":
+        m = re.search(r"(?i)\b(?:сезон|season)\s*(\d{1,2})\b|\b(\d{1,2})(?:-?[йі])?\s*(?:сезон|season)\b|\bS(\d{1,2})\b", title)
+        season = int(next(g for g in m.groups() if g)) if m else None
+        if season is None and kind == "series":
+            season = 1  # a series topic without a season number is nearly always a miniseries
+    year = year or (int(m.group(0)) if (m := re.search(r"\b(?:19|20)\d\d\b", title)) else None)
+    src, res, size = release_quality(title, body or "")
+    parts = [name]
+    if season and kind != "movie":
+        parts.append(f"S{season:02d}")
+    elif year:
+        parts.append(str(year))
+    parts += [src or "", res or "", "Baravik"]
+    return re.sub(r"\s{2,}", " ", " ".join(parts)).strip(), size, kind
+
+
+def torznab_query(q):
+    """Radarr/Sonarr text -> (FTS words, year or None): S01E02 dropped as baravik.yml does, a year kept apart."""
+    q = re.sub(r"(?i)\b(?:[SE]\d{1,4}){1,2}\b", " ", q)
+    years = re.findall(r"\b(?:19|20)\d\d\b", q)
+    words = q
+    if years and len(re.findall(r"\w+", q)) > 1:
+        words = re.sub(r"\b%s\b" % years[-1], " ", q)
+    return fts_query(words), (int(years[-1]) if years else None)
+
+
+ROW = ("SELECT t.id, t.forum, t.lastpost, t.title, t.body, n.kind, n.year, n.season, n.title_en, n.title_orig, n.alt, "
+       "(SELECT m.btih FROM magnets m WHERE m.topic = t.id ORDER BY m.post DESC LIMIT 1), "
+       "(SELECT m.trackers FROM magnets m WHERE m.topic = t.id ORDER BY m.post DESC LIMIT 1) "
+       "FROM topics t LEFT JOIN titles n ON n.topic = t.id ")
+
+
+def torznab_items(db, q, season, cats, limit):
+    if q:
+        fq, year = torznab_query(q)
+        if not fq:
+            return []
+        rows = db.execute(ROW + "JOIN topics_fts f ON f.rowid = t.id WHERE topics_fts MATCH ? AND t.gone = 0 "
+                          "ORDER BY bm25(topics_fts) LIMIT 200", (fq,)).fetchall()
+    else:  # RSS / Prowlarr's test: the newest topics
+        year, rows = None, db.execute(ROW + "WHERE t.gone = 0 ORDER BY t.lastpost DESC LIMIT ?", (RSS_ITEMS,)).fetchall()
+    items = []
+    for tid, forum, lastpost, title, body, kind, nyear, nseason, en, orig, alt, btih, trackers in rows:
+        if not btih:
+            continue
+        if year and nyear and abs(nyear - year) > 1:
+            continue
+        if season is not None and nseason is not None and nseason != season:
+            continue
+        name, size, kind = release_title((title, body, kind, nyear, nseason, en, orig, alt))
+        cat = CAT_TV if kind == "series" or forum == 26 else CAT_MOVIE
+        if cats and not any(c // 1000 == cat // 1000 for c in cats):
+            continue
+        dt = datetime.datetime.strptime(lastpost, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone(datetime.timedelta(hours=3)))
+        magnet = f"magnet:?xt=urn:btih:{btih}&dn={urllib.parse.quote(name)}" + "".join(
+            "&tr=" + urllib.parse.quote(t, safe="") for t in json.loads(trackers or "[]"))
+        items.append({"topic": tid, "title": name, "size": size, "cat": cat, "date": dt, "btih": btih, "magnet": magnet})
+        if len(items) >= limit:
+            break
+    return items
+
+
+def torznab_caps():
+    return ('<?xml version="1.0" encoding="UTF-8"?><caps><server title="baravik-index"/><limits max="100" default="100"/>'
+            '<searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/>'
+            '<movie-search available="yes" supportedParams="q"/></searching>'
+            f'<categories><category id="{CAT_MOVIE}" name="Movies"/><category id="{CAT_TV}" name="TV"/></categories></caps>')
+
+
+def torznab_feed(items):
+    rows = []
+    for it in items:
+        url = f"{BASE}/topic/{it['topic']}/"
+        attrs = {"category": it["cat"], "size": it["size"], "seeders": 1, "peers": 1, "infohash": it["btih"],
+                 "magneturl": it["magnet"], "downloadvolumefactor": 0, "uploadvolumefactor": 1}
+        tz = "".join(f"<torznab:attr name=\"{k}\" value={quoteattr(str(v))}/>" for k, v in attrs.items())
+        rows.append(
+            f"<item><title>{escape(it['title'])}</title><guid isPermaLink=\"true\">{escape(url)}</guid>"
+            f"<comments>{escape(url)}</comments><link>{escape(it['magnet'])}</link><size>{it['size']}</size>"
+            f"<pubDate>{email.utils.format_datetime(it['date'])}</pubDate><category>{it['cat']}</category>"
+            f"<enclosure url={quoteattr(it['magnet'])} length=\"{it['size']}\" type=\"application/x-bittorrent\"/>"
+            f"{tz}</item>")
+    return ('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">'
+            f'<channel><title>baravik-index</title>{"".join(rows)}</channel></rss>')
+
+
+def cmd_serve(a):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # path only: Prowlarr puts an apikey in the query
+            print(f"{self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''}", file=sys.stderr, flush=True)
+
+        def reply(self, code, body, ctype="application/xml"):
+            data = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def error(self, code, text):
+            self.reply(200, f'<?xml version="1.0" encoding="UTF-8"?><error code="{code}" description={quoteattr(text[:300])}/>')
+
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            if u.path.rstrip("/") not in ("/api", ""):
+                return self.reply(404, "not found", "text/plain")
+            qs = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            t = qs.get("t", "")
+            if t == "caps":
+                return self.reply(200, torznab_caps())
+            if t not in ("search", "movie", "tvsearch"):
+                return self.error(202, f"function {t!r} not available")
+            try:
+                cats = {int(c) for c in qs.get("cat", "").split(",") if c.isdigit()}
+                season = int(qs["season"]) if qs.get("season", "").isdigit() else None
+                off, lim = int(qs.get("offset") or 0), min(int(qs.get("limit") or 100), 100)
+                db = connect(readonly=True)
+                try:
+                    items = torznab_items(db, qs.get("q", "").strip(), season, cats, off + lim)
+                finally:
+                    db.close()
+                self.reply(200, torznab_feed(items[off:]))
+            except sqlite3.Error as e:  # no index yet (before the first crawl) or mid-migration
+                self.error(900, f"index unavailable: {type(e).__name__}")
+            except ValueError as e:
+                self.error(201, f"bad parameter: {e}")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    log(f"baravik-index torznab on 127.0.0.1:{a.port}")
+    srv.serve_forever()
+
+
 def cmd_stats(a):
     db = connect(readonly=True)
     one = lambda sql: db.execute(sql).fetchone()[0]  # noqa: E731
@@ -459,8 +641,10 @@ def main():
     w.add_argument("topic", type=int)
     w.add_argument("--body", action="store_true", help="include the first post's text")
     sub.add_parser("stats", help="index counts")
+    v = sub.add_parser("serve", help="Torznab feed for Prowlarr on 127.0.0.1 (baravik-index-torznab.service)")
+    v.add_argument("--port", type=int, default=9698)
     a = p.parse_args()
-    {"crawl": cmd_crawl, "enrich": cmd_enrich, "search": cmd_search, "show": cmd_show, "stats": cmd_stats}[a.cmd](a)
+    {"crawl": cmd_crawl, "enrich": cmd_enrich, "search": cmd_search, "show": cmd_show, "stats": cmd_stats, "serve": cmd_serve}[a.cmd](a)
 
 
 if __name__ == "__main__":

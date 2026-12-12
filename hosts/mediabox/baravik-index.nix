@@ -3,8 +3,8 @@
 # agents (eugene) and langrepack read it with `baravik-index search`. Everything stored is public: titles,
 # first posts, info hashes and public tracker URLs (baravik's magnets carry no passkey; a tracker URL with a
 # query string is dropped anyway), so the DB is world-readable.
-# Slices: 1 crawl + search; 2 Haiku title normalisation (this); 3 Torznab endpoint as an extra Prowlarr
-# indexer next to the Cardigann one (a fallback for when the forum search misses).
+# Slices: 1 crawl + search; 2 Haiku title normalisation; 3 Torznab feed (baravik-index-torznab) as an extra
+# Prowlarr indexer next to the Cardigann one (a fallback for when the forum search misses).
 {
   config,
   inputs,
@@ -77,6 +77,27 @@ in {
             ExecStart = "${baravik-index}/bin/baravik-index crawl";
             # the first crawl reads ~2,100 topics at one request per 10 s
             TimeoutStartSec = "12h";
+          };
+      };
+
+      # Torznab feed for Prowlarr (declarr.nix: indexer "Baravik index", baseUrl must match the port), next to the
+      # Cardigann "Baravik" indexer: it finds what the forum's own search misses. Read-only on the world-readable DB.
+      systemd.services.baravik-index-torznab = {
+        description = "baravik-index Torznab feed for Prowlarr on 127.0.0.1:9698";
+        wantedBy = ["multi-user.target"];
+        before = ["prowlarr.service"];
+        # (ProtectSystem=strict keeps /var/lib/baravik-index read-only; no StateDirectory, the crawler owns it)
+        serviceConfig =
+          removeAttrs hardened ["User" "Group" "StateDirectory" "StateDirectoryMode"]
+          // {
+            Type = "simple";
+            ExecStart = "${baravik-index}/bin/baravik-index serve --port 9698";
+            DynamicUser = true;
+            Restart = "always";
+            RestartSec = 5;
+            IPAddressDeny = "any";
+            IPAddressAllow = "localhost";
+            Nice = 0;
           };
       };
 

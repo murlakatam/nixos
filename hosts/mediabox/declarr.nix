@@ -468,6 +468,12 @@
           enableAutomaticSearch = true;
           enableInteractiveSearch = true;
         };
+        # baravik-index's Torznab feed: searches only (RSS is the Cardigann Baravik indexer's job).
+        baravikIndex = {
+          enableRss = false;
+          enableAutomaticSearch = true;
+          enableInteractiveSearch = true;
+        };
       };
       indexer =
         {
@@ -499,6 +505,17 @@
                 username = sec "baravik-username";
                 password = sec "baravik-password";
               };
+          };
+          # baravik-index.nix: the local catalogue's Torznab feed (127.0.0.1:9698, no key), a fallback for releases the
+          # forum's own search misses. Same priority as Baravik; its titles end in " Baravik" too (custom format).
+          "Baravik index" = {
+            indexerName = "Generic Torznab";
+            appProfileId = "baravikIndex";
+            priority = 10;
+            fields = {
+              baseUrl = "http://127.0.0.1:9698";
+              apiPath = "/api";
+            };
           };
         }
         // {

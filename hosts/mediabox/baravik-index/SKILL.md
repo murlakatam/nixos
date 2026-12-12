@@ -25,4 +25,8 @@ baravik-index stats                          # topics, unread, named, magnets, l
 - Forums: 8 films, 9 Belarusfilm, 11 documentaries, 21 cartoons, 26 series, 30 theatre, 31 Belarusian subs.
 - The index is at most a day old; `lastpost` is forum time (Minsk).
 - Grabbing: hand the topic to the usual path (Prowlarr/arr-tools); this CLI doesn't add torrents.
+- Prowlarr also searches this index: indexer "Baravik index" (baravik-index-torznab.service, 127.0.0.1:9698,
+  searches only, no RSS), next to the Cardigann "Baravik". One result per topic with its newest magnet;
+  titles read "Name Year|S01 Quality Res Baravik", so the Baravik custom format scores them the same.
+  `arr-tools prowlarr.search` with indexer "Baravik index" queries it alone.
 - Don't run `baravik-index crawl` by hand: the service user owns the DB, and the site wants a gentle pace.
