@@ -14,12 +14,14 @@ baravik-index search "common side effects"   # any word order; words match as pr
 baravik-index search "harry potter" --json   # topic, forum, lastpost, title, imdb, magnet count, url
 baravik-index show 3003                      # one topic: title, imdb ids, info hashes (btih) per post
 baravik-index show 3003 --body               # plus the first post's text (quality, size, cast)
-baravik-index stats                          # topics, unread, magnets, last full walk
+baravik-index stats                          # topics, unread, named, magnets, last full walk
 ```
 
-- Titles are searched as written on the forum (Belarusian / original / English segments) plus a Latin
-  transliteration of the Cyrillic. A film listed only under its Belarusian or Japanese title won't match an
-  English query yet (slice 2 adds normalised titles).
+- Searched: the forum title as written, its Latin transliteration, and (once the Haiku step has named the
+  topic) its English / original / Russian / Belarusian titles and other known names. `show` lists the names
+  under `names` (kind movie/series, year, season); `[...]` after a search hit is the English title.
+- Naming needs a Claude token in sops; without it, or when Haiku fails, the index still updates (names
+  arrive on a later run). `stats` counts `named` topics.
 - Forums: 8 films, 9 Belarusfilm, 11 documentaries, 21 cartoons, 26 series, 30 theatre, 31 Belarusian subs.
 - The index is at most a day old; `lastpost` is forum time (Minsk).
 - Grabbing: hand the topic to the usual path (Prowlarr/arr-tools); this CLI doesn't add torrents.

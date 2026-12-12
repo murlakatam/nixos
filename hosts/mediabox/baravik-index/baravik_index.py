@@ -1,6 +1,8 @@
 """baravik-index: a local catalogue of baravik.org release topics, because the forum's own search misses words.
 
 Slice 1: crawl the media forums' listings and topic pages into SQLite + FTS5; search it from the CLI.
+Slice 2: enrich: Claude Haiku normalises each new or retitled topic (English / original / Russian /
+Belarusian titles, kind, year, season); the names are searchable too.
 crawl walks each forum newest-first (listings are ordered by last post) and stops at the first page with
 nothing new; a topic is (re)fetched when its last post changed. Every 7 days the walk covers all pages and
 marks topics that vanished from the listings as gone. Resumable: an interrupted crawl continues next run.
@@ -14,6 +16,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
@@ -35,6 +38,9 @@ FORUMS = {  # the media forums, as in prowlarr-definitions/baravik.yml
     30: "Тэатр",
     31: "Беларускія субтытры",
 }
+CLAUDE = os.environ.get("BARAVIK_INDEX_CLAUDE", "claude")
+BATCH = 25  # topics per Haiku call
+MAX_CALLS = 100  # per enrich run: a cap on cost (~$0.01 per call), the backfill fits in one run
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 TRANSLIT = {
     "щ": "shch", "ё": "yo", "ж": "zh", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "ю": "yu", "я": "ya",
@@ -64,7 +70,53 @@ CREATE TABLE IF NOT EXISTS magnets (
   PRIMARY KEY (topic, post)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE VIRTUAL TABLE IF NOT EXISTS topics_fts USING fts5(title, title_lat, tokenize="unicode61 remove_diacritics 2");
+CREATE TABLE IF NOT EXISTS titles (  -- Haiku's reading of a topic title (slice 2)
+  topic INTEGER PRIMARY KEY,
+  title_src TEXT NOT NULL,         -- the forum title it was made from; a retitled topic is redone
+  kind TEXT,                       -- movie | series | other
+  year INTEGER,
+  season INTEGER,
+  title_en TEXT, title_orig TEXT, title_ru TEXT, title_be TEXT,
+  alt TEXT,                        -- JSON list of other known names
+  at TEXT NOT NULL
+);
+"""
+FTS = 'CREATE VIRTUAL TABLE topics_fts USING fts5(title, title_lat, names, tokenize="unicode61 remove_diacritics 2")'
+NAME_COLS = ("title_en", "title_orig", "title_ru", "title_be")
+ENRICH_SCHEMA = {
+    "type": "object",
+    "required": ["items"],
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "required": ["topic", "kind", "year", "season", "title_en", "title_orig", "title_ru", "title_be", "alt"],
+        "properties": {
+            "topic": {"type": "integer"},
+            "kind": {"type": "string", "enum": ["movie", "series", "other"]},
+            "year": {"type": ["integer", "null"]},
+            "season": {"type": ["integer", "null"]},
+            "title_en": {"type": "string"},
+            "title_orig": {"type": "string"},
+            "title_ru": {"type": "string"},
+            "title_be": {"type": "string"},
+            "alt": {"type": "array", "items": {"type": "string"}},
+        },
+    }}},
+}
+ENRICH_PROMPT = """These are release topics from baravik.org, a Belarusian torrent forum of films, series, cartoons,
+documentaries and theatre dubbed or subtitled in Belarusian. For each topic, from its forum title and the start
+of its first post, identify the work and give:
+- kind: movie (a single film, cartoon, documentary or play), series (a TV/web series or a season of one), other
+- year: the work's (first) release year, or null
+- season: the season number when the topic is one season of a series, else null
+- title_en: the official English title (e.g. "Nausicaä of the Valley of the Wind" for "Kaze no Tani no Naushika")
+- title_orig: the title in the original language, in its own script (for Japanese, the kanji/kana title;
+  romaji goes into alt), or the English title for English-language works
+- title_ru: the Russian release title
+- title_be: the Belarusian title as the topic gives it
+- alt: other well-known names (romanised original, earlier English titles, the Russian title transliterated)
+Use the empty string (or null, [] ) when you don't know; never guess a title you are not sure of.
+Strip quality, codec, year and season words from the titles.
+
 """
 
 
@@ -154,12 +206,29 @@ def connect(readonly=False):
         return sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     db = sqlite3.connect(DB)
     db.executescript(SCHEMA)
+    cols = [r[1] for r in db.execute("PRAGMA table_info(topics_fts)")]
+    if cols != ["title", "title_lat", "names"]:  # new, or slice 1's two columns: (re)build it
+        db.execute("DROP TABLE IF EXISTS topics_fts")
+        db.execute(FTS)
+        for (tid,) in db.execute("SELECT id FROM topics").fetchall():
+            fts_put(db, tid)
+        db.commit()
     return db
 
 
-def fts_put(db, tid, title):
+def fts_put(db, tid):
+    """(Re)index one topic: the forum title, its transliteration and Haiku's names."""
+    title = db.execute("SELECT title FROM topics WHERE id = ?", (tid,)).fetchone()[0]
+    names = []
+    row = db.execute("SELECT %s, alt FROM titles WHERE topic = ?" % ", ".join(NAME_COLS), (tid,)).fetchone()
+    if row:
+        names = [n for n in row[:-1] if n] + json.loads(row[-1] or "[]")
+    names = " | ".join(names)
     db.execute("DELETE FROM topics_fts WHERE rowid = ?", (tid,))
-    db.execute("INSERT INTO topics_fts (rowid, title, title_lat) VALUES (?, ?, ?)", (tid, title, translit(title)))
+    db.execute(
+        "INSERT INTO topics_fts (rowid, title, title_lat, names) VALUES (?, ?, ?, ?)",
+        (tid, title, translit(title), names + " | " + translit(names) if names else ""),
+    )
 
 
 def walk_forum(db, site, forum, full, stamp):
@@ -182,7 +251,7 @@ def walk_forum(db, site, forum, full, stamp):
                 (tid, forum, title, lastpost, stamp),
             )
             if not row or row[0] != title:
-                fts_put(db, tid, title)
+                fts_put(db, tid)
         db.commit()
         seen += len(items)
         if not full and not fresh:
@@ -244,6 +313,68 @@ def cmd_crawl(a):
     log(f"crawl: done, {len(todo)} topics read ({nmag} magnets), {site.count} requests")
 
 
+def haiku(batch):
+    """One Haiku call for up to BATCH topics -> {topic: item}. No tools, no settings, no session kept."""
+    lines = []
+    for tid, title, body in batch:
+        excerpt = re.sub(r"\s+", " ", body or "")[:400]
+        lines.append(json.dumps({"topic": tid, "title": title, "first_post": excerpt}, ensure_ascii=False))
+    cmd = [
+        CLAUDE, "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+        "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(ENRICH_SCHEMA),
+    ]
+    r = subprocess.run(cmd, input=ENRICH_PROMPT + "\n".join(lines), capture_output=True, text=True, timeout=600)
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError(f"claude exit {r.returncode}, no JSON on stdout ({len(r.stderr)} bytes on stderr)") from None
+    if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
+        raise RuntimeError(f"claude: {out.get('subtype')} / {out.get('api_error_status')}")
+    want = {tid for tid, _, _ in batch}
+    items = {i["topic"]: i for i in out["structured_output"].get("items", []) if i.get("topic") in want}
+    return items, out.get("total_cost_usd") or 0.0
+
+
+def cmd_enrich(a):
+    db = connect()
+    todo = db.execute(
+        "SELECT t.id, t.title, t.body FROM topics t LEFT JOIN titles n ON n.topic = t.id "
+        "WHERE t.gone = 0 AND t.fetched_lastpost IS NOT NULL AND (n.topic IS NULL OR n.title_src != t.title) "
+        "ORDER BY t.id DESC LIMIT ?",
+        (a.max_calls * BATCH,),
+    ).fetchall()
+    log(f"enrich: {len(todo)} topics to read ({(len(todo) + BATCH - 1) // BATCH} Haiku calls)")
+    done = cost = failed = 0
+    for i in range(0, len(todo), BATCH):
+        batch = todo[i:i + BATCH]
+        try:
+            items, c = haiku(batch)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            failed += 1
+            log(f"  batch {i // BATCH + 1}: {e}")
+            if failed >= 3:
+                break
+            continue
+        cost += c
+        stamp = now()
+        for tid, title, _ in batch:
+            it = items.get(tid)
+            if not it:
+                continue
+            db.execute(
+                "INSERT OR REPLACE INTO titles (topic, title_src, kind, year, season, title_en, title_orig, title_ru, "
+                "title_be, alt, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (tid, title, it["kind"], it["year"], it["season"], it["title_en"].strip(), it["title_orig"].strip(),
+                 it["title_ru"].strip(), it["title_be"].strip(),
+                 json.dumps([s.strip() for s in it["alt"] if s.strip()], ensure_ascii=False), stamp),
+            )
+            fts_put(db, tid)
+            done += 1
+        db.commit()
+    # never a failed unit: the index is stored either way; un-named topics are retried next run
+    log(f"enrich: done, {done} topics named, {failed} calls failed, ${cost:.3f}")
+
+
 def fts_query(q):
     words = re.findall(r"\w+", q.lower())
     return " ".join(f'"{w}"*' for w in words)
@@ -255,21 +386,23 @@ def cmd_search(a):
     if not q:
         sys.exit("search: no words in the query")
     rows = db.execute(
-        "SELECT t.id, t.forum, t.lastpost, t.title, t.imdb, (SELECT count(*) FROM magnets m WHERE m.topic = t.id) "
-        "FROM topics_fts f JOIN topics t ON t.id = f.rowid "
+        "SELECT t.id, t.forum, t.lastpost, t.title, t.imdb, (SELECT count(*) FROM magnets m WHERE m.topic = t.id), "
+        "n.kind, n.year, n.season, n.title_en "
+        "FROM topics_fts f JOIN topics t ON t.id = f.rowid LEFT JOIN titles n ON n.topic = t.id "
         "WHERE topics_fts MATCH ? AND (t.gone = 0 OR ?) ORDER BY bm25(topics_fts) LIMIT ?",
         (q, a.all, a.limit),
     ).fetchall()
     out = [
         {"topic": r[0], "forum": r[1], "lastpost": r[2], "title": r[3], "imdb": r[4] or "", "magnets": r[5],
-         "url": f"{BASE}/topic/{r[0]}/"}
+         "kind": r[6] or "", "year": r[7], "season": r[8], "title_en": r[9] or "", "url": f"{BASE}/topic/{r[0]}/"}
         for r in rows
     ]
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return
     for r in out:
-        print(f"{r['topic']:>5}  f{r['forum']:<3} {r['lastpost'][:10]}  {r['magnets']}m  {r['title']}")
+        en = f"  [{r['title_en']}]" if r["title_en"] else ""
+        print(f"{r['topic']:>5}  f{r['forum']:<3} {r['lastpost'][:10]}  {r['magnets']}m  {r['title']}{en}")
     if not out:
         print("no matches")
 
@@ -285,6 +418,9 @@ def cmd_show(a):
         "read": r[4] == r[3], "gone": bool(r[5]), "imdb": r[6] or "", "url": f"{BASE}/topic/{r[0]}/",
         "magnets": [{"post": p, "btih": h} for p, h in mags],
     }
+    n = db.execute("SELECT kind, year, season, %s, alt, at FROM titles WHERE topic = ?" % ", ".join(NAME_COLS), (a.topic,)).fetchone()
+    if n:
+        out["names"] = dict(zip(("kind", "year", "season") + NAME_COLS, n[:7]), alt=json.loads(n[7] or "[]"), at=n[8])
     if a.body:
         out["body"] = r[7] or ""
     print(json.dumps(out, ensure_ascii=False, indent=1))
@@ -297,6 +433,7 @@ def cmd_stats(a):
         "topics": one("SELECT count(*) FROM topics WHERE gone = 0"),
         "gone": one("SELECT count(*) FROM topics WHERE gone = 1"),
         "unread": one("SELECT count(*) FROM topics WHERE gone = 0 AND fetched_lastpost IS NOT lastpost"),
+        "named": one("SELECT count(*) FROM titles n JOIN topics t ON t.id = n.topic WHERE t.gone = 0 AND n.title_src = t.title"),
         "with_magnet": one("SELECT count(DISTINCT topic) FROM magnets"),
         "magnets": one("SELECT count(*) FROM magnets"),
         "per_forum": dict(db.execute("SELECT forum, count(*) FROM topics WHERE gone = 0 GROUP BY forum").fetchall()),
@@ -311,6 +448,8 @@ def main():
     c.add_argument("--full", action="store_true", help="walk every listing page (automatic every 7 days)")
     c.add_argument("--forum", type=int, action="append", choices=sorted(FORUMS), help="only this forum (repeatable)")
     c.add_argument("--delay", type=float, default=DELAY, help=f"seconds between requests (default {DELAY:g})")
+    e = sub.add_parser("enrich", help="Haiku names new or retitled topics (the daily timer runs this after crawl)")
+    e.add_argument("--max-calls", type=int, default=MAX_CALLS, help=f"cap on Haiku calls of {BATCH} topics (default {MAX_CALLS})")
     s = sub.add_parser("search", help="search topic titles (any word order, prefixes, Cyrillic or Latin)")
     s.add_argument("query")
     s.add_argument("--limit", type=int, default=20)
@@ -321,7 +460,7 @@ def main():
     w.add_argument("--body", action="store_true", help="include the first post's text")
     sub.add_parser("stats", help="index counts")
     a = p.parse_args()
-    {"crawl": cmd_crawl, "search": cmd_search, "show": cmd_show, "stats": cmd_stats}[a.cmd](a)
+    {"crawl": cmd_crawl, "enrich": cmd_enrich, "search": cmd_search, "show": cmd_show, "stats": cmd_stats}[a.cmd](a)
 
 
 if __name__ == "__main__":
