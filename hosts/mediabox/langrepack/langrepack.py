@@ -1473,6 +1473,8 @@ def parse_episode(name):
     if m:
         return int(m.group(1)), int(m.group(2))
     m = re.match(r"\s*(\d{1,3})(?!\d)", clean) or re.search(r"(?:\s-\s|[Ee]p?\.?\s?|_)(\d{1,3})(?!\d)", clean)
+    # all-bracket names: '[DBD-Raws][BLEACH][001][1080P]...' (NOISE took the number with the tags)
+    m = m or re.search(r"\[(\d{1,3})(?:v\d)?\]", stem)
     return (None, int(m.group(1))) if m else (None, None)
 
 
