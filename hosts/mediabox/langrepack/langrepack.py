@@ -898,6 +898,11 @@ def check_download(j, slot="donor"):
         return save(j, None, f"transmission.list failed, retry next tick: {err}")
     if t is None:
         return save(j, "need_rus" if slot == "donor" else "bel_found", f"torrent {d.get('name') or d['torrent']} gone")
+    if "repack" not in (t.get("downloadDir") or ""):
+        # transmission.add returned a torrent that was already there (e.g. the library's own release, grabbed by
+        # Sonarr): it is no download of ours, so never select or remove it. It stays in tried; the search goes on.
+        return save(j, "need_rus" if slot == "donor" else "bel_found",
+                    f"torrent {t['id']} was already in {t.get('downloadDir')} (the library's own release?), not a donor; left alone")
     tid = str(t["id"])
     age = (time.time() - d["added"]) / 86400
     if d["selected"] is None:
