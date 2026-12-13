@@ -63,9 +63,9 @@
       url = "github:humanlayer/skills/4d69d20f6e9b57b4fcf0d501ccfb1be961f0f329";
       flake = false;
     };
-    # Belarusian Steam translation (Millennium plugin). Switch to github:murlakatam/steam-pa-belarusku once pushed.
+    # Belarusian Steam translation (Millennium plugin).
     steam-pa-belarusku = {
-      url = "path:/home/eugene/dev/steam-pa-belarusku";
+      url = "github:murlakatam/steam-pa-belarusku/nix-flake";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     ponytail = {
