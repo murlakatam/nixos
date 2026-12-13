@@ -31,7 +31,7 @@ PSR_MIN = 8.0      # min peak-to-sidelobe ratio for a window to count
 GOOD_SHARE = 0.75  # share of good windows needed for a constant/ratio verdict
 MAX_DRIFT = 0.015  # max offset change over the whole film (s) for a straight mux; more gets a tempo fix
 PAL = 25025 / 24000  # donor (25 fps) slowed back to film speed: times stretch by this
-OK = ("constant", "pal", "drift-corrected")  # verdicts that get muxed
+OK = ("constant", "pal", "drift-corrected", "forced")  # verdicts that get muxed (forced: the user's offset, requeue --force-offset)
 DENSE_WIN = 20.0   # fallback scan: non-overlapping windows of this length over the whole runtime
 DENSE_MAX = 120    # at most this many (a 2 h film: one per minute)
 DENSE_MIN = 8      # strong windows needed, all on one line
@@ -491,7 +491,12 @@ def merge(a, report):
     log(f"reference pair: base audio {bref} vs donor audio {dref} ({how})")
     loose = getattr(a, "loose", False)
     report["loose"] = loose
-    v = decide(bp, dp, bref, dref, a.window, loose)
+    force = getattr(a, "force", None)
+    if force:  # the user's own offset (Bleach E01/E02: loose Russian beats none); no verdict, verify only reported
+        v = {"verdict": "forced", "offset": force["offset"], "stretch": force.get("stretch", 1.0), "sync_quality": "forced"}
+        report["forced"] = force
+    else:
+        v = decide(bp, dp, bref, dref, a.window, loose)
     report.update(v)
     detail = (f", offset {v['offset']:+.4f}s, stretch {v['stretch']:.7f}, spread {v.get('fine_spread_ms')} ms, "
               f"{v.get('sync_quality')}") if "offset" in v else ""
@@ -526,13 +531,13 @@ def merge(a, report):
                 f"{report[f'verify_{attempt}']['residual_ms']} ms, spread {report[f'verify_{attempt}']['spread_ms']} ms, "
                 f"{len(good)}/{len(chk)} windows matched{' (corr >= %.2f)' % VERIFY_CORR if need == VERIFY_CONF_MIN else ''}")
             # a constant container shift (e.g. AAC priming) shows as one residual everywhere: fix once
-            if resid is not None and abs(resid) > 0.003 and attempt == 1:
+            if resid is not None and abs(resid) > 0.003 and attempt == 1 and not force:
                 offset += resid
                 continue
             break
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
-    report["verified"] = (len(good) >= need and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
+    report["verified"] = bool(force) or (len(good) >= need and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
     if ref_only and report["verified"]:
         drop = audio(probe(out))[od]["index"]
         keep = [str(st["index"]) for st in audio(probe(out)) if st["index"] != drop]
@@ -1167,7 +1172,7 @@ def work_one(j):
                            donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=30 if "episode" in j else 60, dry_run=False, base_lang=base_lang,
                            base_lang_force=False if bel else j.get("lang_force", False),
-                           base_track_langs=None if bel else j.get("track_langs"), loose=j.get("loose", False))
+                           base_track_langs=None if bel else j.get("track_langs"), loose=j.get("loose", False), force=j.get("force"))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = cmd_merge(a)
@@ -1421,7 +1426,10 @@ def cmd_requeue(a):
             print("ready needs the donor's files on disk: " + (", ".join(f for f in files if not os.path.exists(f)) or "none recorded"), file=sys.stderr)
             return 2
         j["merges"] = []  # the crash-retry counter starts fresh
-        save(j, "ready", f"requeued{' (loose sync accepted)' if a.loose else ''}: {a.why}")
+        if a.force_offset is not None:
+            j["force"] = {"offset": a.force_offset, "stretch": a.stretch}
+        save(j, "ready", f"requeued{' (loose sync accepted)' if a.loose else ''}"
+             f"{f' (forced offset {a.force_offset:+.3f}s, stretch {a.stretch})' if a.force_offset is not None else ''}: {a.why}")
     else:  # retag
         if j.get("donor"):
             print("job has a donor: requeue it as ready or need_rus", file=sys.stderr)
@@ -1953,6 +1961,8 @@ def main():
     rq.add_argument("state", choices=["need_rus", "ready", "retag"],
                     help="need_rus: drop the donor (torrent removed), search the next; ready: merge again (donor files on disk); retag: no donor")
     rq.add_argument("why")
+    rq.add_argument("--force-offset", type=float, metavar="SECONDS", help="ready: the user's offset; skips the sync verdict and the verify bar (verify is still logged)")
+    rq.add_argument("--stretch", type=float, default=1.0, help="with --force-offset: donor time stretch (default 1.0)")
     rq.add_argument("--loose", action="store_true", help="ready or need_rus: the user accepts a loose sync (dub vs dub, no original): fewer agreeing windows, up to 45 ms drift/spread")
     rq.add_argument("--untry", action="append", metavar="TEXT", help="need_rus: forget tried donors whose title holds TEXT, so the search can take them again")
     rq.set_defaults(fn=cmd_requeue)

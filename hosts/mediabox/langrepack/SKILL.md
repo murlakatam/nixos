@@ -40,6 +40,7 @@ langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a f
                                   # need_rus --untry "TEXT": forget tried donors whose title holds TEXT (never really tested)
                                   # --loose (ready, or need_rus for the next donor): the user accepts a loose sync: >=4 windows, <=45 ms
                                   # need_rus also works on a donor_download job (drops a dead torrent)
+                                  # ready --force-offset S [--stretch X]: the user's own offset, no sync verdict or verify bar (user asked only)
 langrepack remerge <id> "why" [--base /srv/media/Transmission/repack/.replaced/...]  # a done job again from its original (kept a week), e.g. after a sync fix; needs the donor on disk
 langrepack investigating <id> --terminal tN ["what"] | --request ["what"] | --clear ["outcome"]  # card mark; --request: the web button
 langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a question on the card (needs an investigation);
