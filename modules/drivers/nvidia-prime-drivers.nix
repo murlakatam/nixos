@@ -1,6 +1,7 @@
 {
   lib,
   config,
+  pkgs,
   ...
 }:
 with lib; let
@@ -29,5 +30,17 @@ in {
       amdgpuBusId = cfg.amdgpuBusId;
       nvidiaBusId = cfg.nvidiaBusID;
     };
+
+    # Steam's FHS env has PATH=/usr/bin:/bin, so the system nvidia-offload isn't visible
+    # to launch options; this puts it in /usr/bin there: `nvidia-offload %command%`.
+    programs.steam.extraPackages = [
+      (pkgs.writeShellScriptBin "nvidia-offload" ''
+        export __NV_PRIME_RENDER_OFFLOAD=1
+        export __NV_PRIME_RENDER_OFFLOAD_PROVIDER=NVIDIA-G0
+        export __GLX_VENDOR_LIBRARY_NAME=nvidia
+        export __VK_LAYER_NV_optimus=NVIDIA_only
+        exec "$@"
+      '')
+    ];
   };
 }
