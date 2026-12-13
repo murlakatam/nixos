@@ -63,6 +63,11 @@
       url = "github:humanlayer/skills/4d69d20f6e9b57b4fcf0d501ccfb1be961f0f329";
       flake = false;
     };
+    # Belarusian Steam translation (Millennium plugin). Switch to github:murlakatam/steam-pa-belarusku once pushed.
+    steam-pa-belarusku = {
+      url = "path:/home/eugene/dev/steam-pa-belarusku";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     ponytail = {
       url = "github:DietrichGebert/ponytail/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846";
       flake = false;
@@ -149,6 +154,7 @@
         })
         nix-ld.nixosModules.nix-ld
         nix-flatpak.nixosModules.nix-flatpak
+        inputs.steam-pa-belarusku.nixosModules.default
         ./hosts/${host}/config.nix
         home-manager.nixosModules.home-manager
         # nix-index-database.nixosModules.nix-index

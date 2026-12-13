@@ -344,7 +344,8 @@
         "obsidian-skills": "obsidian-skills",
         "ohMyOpencodeSrc": "ohMyOpencodeSrc",
         "ponytail": "ponytail",
-        "sops-nix": "sops-nix"
+        "sops-nix": "sops-nix",
+        "steam-pa-belarusku": "steam-pa-belarusku"
       }
     },
     "sops-nix": {
@@ -365,6 +366,23 @@
         "owner": "mic92",
         "repo": "sops-nix",
         "type": "github"
+      }
+    },
+    "steam-pa-belarusku": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797070835,
+        "narHash": "sha256-LKZjU3kBBm7k5q8XMgvfDsLBIhd/jS0RoGtiNEuKVfU=",
+        "path": "/home/eugene/dev/steam-pa-belarusku",
+        "type": "path"
+      },
+      "original": {
+        "path": "/home/eugene/dev/steam-pa-belarusku",
+        "type": "path"
       }
     },
     "systems": {
