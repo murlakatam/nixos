@@ -721,7 +721,8 @@ def reap():
                 write_json(os.path.join(QUEUE, req["id"] + ".json"), req)
                 print(f"request {req['id']}: interrupted earlier; queued again", flush=True)
                 continue
-            hint = (f"Sonarr keeps waiting for {req['sonarr']}: remove it from Sonarr's queue and search again" if req.get("sonarr")
+            app = req.get("app", "Sonarr")
+            hint = (f"{app} keeps waiting for {req['sonarr']}: remove it from {app}'s queue and search again" if req.get("sonarr")
                     else "run the same command again (a fetch resumes from .work/)")
             st["lines"].append(time.strftime("%H:%M:%S ") + f"FAILED: interrupted (the worker was stopped mid-request); {hint}")
             st["state"], st["progress"] = "failed", None
@@ -762,7 +763,7 @@ def work():
                 status.finish("failed")
             continue
         if req.get("sonarr"):
-            status.line(f"resume: Sonarr grab {req['sonarr']} = {req['slug']} episode {req['episodes']}")
+            status.line(f"resume: {req.get('app', 'Sonarr')} grab {req['sonarr']} = {req['slug']} episode {req['episodes']}")
             grab(req, status)
             continue
         status.line(f"start: {req['slug']} episodes {req['episodes'] or 'all'}{' audio only' if req['audioOnly'] else ''} -> {req['out']}")
@@ -778,29 +779,37 @@ def work():
     return 0
 
 
-# ---- blackhole: Sonarr's "Usenet Blackhole" download client ------------------
+# ---- blackhole: Sonarr's and Radarr's "Usenet Blackhole" download clients -----
 #
 # Sonarr grabs an anibel release (newznab below) by writing its .nzb into BH_NZB. The worker takes it out,
 # fetches the episode into BH_TMP/<release>/, then renames that folder into BH_DONE (Sonarr's watch folder) in
 # one step, so Sonarr never sees a half-written file; Sonarr imports (moves) it and removes the folder.
-# A failed fetch is invisible to Sonarr (blackholes have no failed state): it waits; see `anibel status`.
+# Radarr (films) the same, with its own pair under radarr/: each app would otherwise see the other's grabs.
+# A failed fetch is invisible to the app (blackholes have no failed state): it waits; see `anibel status`.
 
 BLACKHOLE = os.path.join(STAGING, "blackhole")
 BH_NZB = os.path.join(BLACKHOLE, "nzb")
 BH_DONE = os.path.join(BLACKHOLE, "done")
+BH_RADARR = os.path.join(BLACKHOLE, "radarr")
+BH_APPS = [("Sonarr", BH_NZB, BH_DONE), ("Radarr", os.path.join(BH_RADARR, "nzb"), os.path.join(BH_RADARR, "done"))]
 BH_TMP = os.path.join(BLACKHOLE, ".incoming")
 NZB_META = re.compile(r'<meta type="anibel-(slug|episode)">([^<]*)</meta>')
 
 
 def blackhole():
-    for d in (BLACKHOLE, BH_NZB, BH_DONE, BH_TMP):
+    for d in (BLACKHOLE, BH_RADARR, BH_TMP, *(d for _, nzb, done in BH_APPS for d in (nzb, done))):
         os.makedirs(d, mode=0o2775, exist_ok=True)  # group media + setgid from repack/anibel (UMask 0002)
-    for name in sorted(os.listdir(BH_NZB)):
-        path = os.path.join(BH_NZB, name)
+    for app, nzb, done in BH_APPS:
+        blackhole_app(app, nzb, done)
+
+
+def blackhole_app(app, nzb_dir, done):
+    for name in sorted(os.listdir(nzb_dir)):
+        path = os.path.join(nzb_dir, name)
         if not name.endswith(".nzb") or not os.path.isfile(path):
             continue
         if time.time() - os.path.getmtime(path) < 3:
-            time.sleep(3)  # Sonarr may still be writing it
+            time.sleep(3)  # the app may still be writing it
         try:
             with open(path, encoding="utf-8") as f:
                 meta = dict(NZB_META.findall(f.read(65536)))
@@ -809,38 +818,39 @@ def blackhole():
         os.remove(path)  # first, as with the queue: it can't re-trigger anibel-fetch.path
         title, slug, ep = name[:-4], meta.get("slug", ""), meta.get("episode", "")
         if not SLUG.match(slug) or not ep.isdigit() or title.startswith(".") or "/" in title:
-            print(f"blackhole: {name}: not an anibel nzb; dropped (remove it from Sonarr's queue)", flush=True)
+            print(f"blackhole: {name}: not an anibel nzb; dropped (remove it from {app}'s queue)", flush=True)
             continue
         rid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
         tmp = os.path.join(BH_TMP, title)
+        # "sonarr" = the release title, for either app (the key predates Radarr; resumed requests carry it)
         req = {"id": rid, "op": "fetch", "slug": slug, "episodes": ep, "audioOnly": False, "out": tmp,
-               "requested": time.time(), "sonarr": title}
+               "requested": time.time(), "sonarr": title, "app": app, "done": done}
         try:
             status = Status(rid, req)
         except OSError as e:
             print(f"blackhole {title}: can't write its status file: {e}; dropped", flush=True)
             continue
-        status.line(f"start: Sonarr grab {title} = {slug} episode {ep}")
+        status.line(f"start: {app} grab {title} = {slug} episode {ep}")
         grab(req, status)
 
 
 def grab(req, status):
-    """Fetch a Sonarr grab into BH_TMP/<release>/, then hand it to Sonarr: one rename into BH_DONE."""
-    title, tmp = req["sonarr"], req["out"]
+    """Fetch a Sonarr/Radarr grab into BH_TMP/<release>/, then hand it over: one rename into the app's done/."""
+    title, tmp, app = req["sonarr"], req["out"], req.get("app", "Sonarr")
     try:
         files, failed = run_request(req, status)
         if failed or len(files) != 1:
             raise RuntimeError(f"expected 1 file, got {len(files)} (failed: {failed})")
         os.rename(files[0], os.path.join(tmp, title + ".mkv"))
-        final = os.path.join(BH_DONE, title)
+        final = os.path.join(req.get("done", BH_DONE), title)
         if os.path.exists(final):
             shutil.rmtree(final)  # a leftover from an earlier grab of the same release
         os.rename(tmp, final)
     except (ApiChanged, NotFound, RuntimeError, OSError, SystemExit) as e:
-        status.line(f"FAILED: {e}. Sonarr keeps waiting for {title}: remove it from Sonarr's queue (blocklist) and search again")
+        status.line(f"FAILED: {e}. {app} keeps waiting for {title}: remove it from {app}'s queue (blocklist) and search again")
         status.finish("failed")
         return
-    status.line(f"done: {final} (Sonarr imports it from there)")
+    status.line(f"done: {final} ({app} imports it from there)")
     status.finish("done", [os.path.join(final, title + ".mkv")])
 
 
@@ -1010,10 +1020,12 @@ def add(args):
 # A read-only Newznab feed on 127.0.0.1, added to Prowlarr as "Generic Newznab" (declarr), which syncs it
 # to Sonarr. One release per dubbed episode, titled so Sonarr's parser gets series, SxxEyy and quality,
 # with the group "-anibel" (the arrs know no Belarusian; a custom format can match the group).
-# Series only for now (category 5000): films would collide with langrepack's swaps in Radarr.
+# Films too (category 2000, Prowlarr syncs those to Radarr): searched by title only, one release per dubbed film,
+# 'Name.Year.1080p...-anibel'. Profiles never upgrade, so a film already in the library is never replaced.
 # The .nzb behind each link only names slug + episode; the download side is a separate step.
 
 NZ_CAT = 5000
+NZ_MOVIES = 2000
 NZ_CACHE = 6 * 3600  # per-title details (one media + one player call); anibel changes slowly
 NZ_RSS = 50  # latest dub updates in the RSS feed
 SEASON = re.compile(r"^(.*?)[\s:-]*(?:(\d+)(?:st|nd|rd|th)?[\s-]+season|(?:season|sezon)[\s-]+(\d+))\s*$", re.I)
@@ -1073,13 +1085,14 @@ def drive_video(file_id):
 
 
 def nz_title(slug):
-    """slug -> {name, season, dubbed: [int episode], res, size} (cached)."""
+    """slug -> {kind, name, season, year, dubbed: [int episode], res, size} (cached). A film: season 1, episode 1."""
     with _nz_lock:
         hit = _nz_cache.get(slug)
         if hit and time.time() - hit[0] < NZ_CACHE:
             return hit[1]
     m = media(slug)
-    if kind_of(m.get("contentType")) != "series":
+    kind = kind_of(m.get("contentType"))
+    if kind not in ("series", "film"):
         info = None
     else:
         dub = [e for e in need(m, "episodes", list, f"media {slug}") if e.get("type") == "dub"]
@@ -1101,7 +1114,10 @@ def nz_title(slug):
             res = "2160p" if height >= 2000 else "1080p" if height >= 1000 else "720p" if height >= 700 else "480p"
             extra = 128_000 * max(len(d.get("audio") or [1]) - 1, 0)  # each further audio track, roughly
             size = d.get("size") or int((d.get("duration") or 1440) * ((d.get("bandwidth") or 1_500_000) + extra) / 8)
-            info = {"name": name, "season": season, "dubbed": eps, "res": res, "codec": codec, "size": size}
+            if kind == "film":
+                name, season = (t.get("en") or slug).strip(), 1
+            info = {"kind": kind, "name": name, "season": season, "year": m.get("year"), "dubbed": eps, "res": res,
+                    "codec": codec, "size": size}
     with _nz_lock:
         _nz_cache[slug] = (time.time(), info)
     return info
@@ -1109,10 +1125,13 @@ def nz_title(slug):
 
 def nz_release(slug, info, ep):
     dotted = re.sub(r"[^\w]+", ".", info["name"]).strip(".")
+    film = info.get("kind") == "film"
+    where = f"{info['year']}" if film else f"S{info['season']:02d}E{ep:02d}"
     return {
         "id": f"{slug}|{ep}",
-        "title": f"{dotted}.S{info['season']:02d}E{ep:02d}.{info['res']}.WEB-DL.AAC.{info['codec']}-anibel",
+        "title": f"{dotted}.{where}.{info['res']}.WEB-DL.AAC.{info['codec']}-anibel",
         "size": info["size"],
+        "cat": NZ_MOVIES if film else NZ_CAT,
     }
 
 
@@ -1125,6 +1144,29 @@ def nz_search(q, season, ep):
         if not info or (season is not None and info["season"] != season):
             continue
         out += [nz_release(hit["slug"], info, n) for n in info["dubbed"] if ep is None or n == ep]
+    return out
+
+
+TRAILING_YEAR = re.compile(r"^(.*\S)\s+\(?((?:19|20)\d\d)\)?$")
+
+
+def nz_film_search(q):
+    """Radarr's search, by title (+ year): dubbed anibel films with a title (en/be/ru/alt) equal to it, not
+    anibel's fuzzy hits. Releases are named after the searched title (anime films are under their romaji title
+    on anibel: Kimi no Na wa. = Your Name), with its year when anibel's is within a year of it."""
+    m = TRAILING_YEAR.match(q)
+    name, year = (m.group(1), int(m.group(2))) if m else (q, None)
+    want, out = nz_norm(name), []
+    for hit in search(name, 20):
+        if hit["kind"] != "film" or not hit["dubEpisodes"]:
+            continue
+        t = hit["title"]
+        if want not in {nz_norm(c) for c in [t.get("en"), t.get("be"), t.get("ru"), *(t.get("alt") or [])] if c}:
+            continue
+        info = nz_title(hit["slug"])
+        if not info or not isinstance(info["year"], int) or (year and abs(info["year"] - year) > 1):
+            continue
+        out += [nz_release(hit["slug"], {**info, "name": name, "year": year or info["year"]}, e) for e in info["dubbed"][:1]]
     return out
 
 
@@ -1196,8 +1238,8 @@ def nz_recent():
 def nz_caps():
     return ('<?xml version="1.0" encoding="UTF-8"?><caps><server title="anibel"/><limits max="100" default="100"/>'
             '<searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep,tvdbid"/>'
-            '<movie-search available="no" supportedParams="q"/></searching>'
-            f'<categories><category id="{NZ_CAT}" name="TV"/></categories></caps>')
+            '<movie-search available="yes" supportedParams="q"/></searching>'
+            f'<categories><category id="{NZ_MOVIES}" name="Movies"/><category id="{NZ_CAT}" name="TV"/></categories></caps>')
 
 
 def nz_feed(items, base):
@@ -1211,7 +1253,7 @@ def nz_feed(items, base):
             f"<item><title>{escape(it['title'])}</title><guid isPermaLink=\"false\">anibel-{escape(it['id'])}</guid>"
             f"<link>{escape(link)}</link><pubDate>{formatdate(it.get('date') or time.time())}</pubDate>"
             f"<enclosure url={quoteattr(link)} length=\"{it['size']}\" type=\"application/x-nzb\"/>"
-            f"<newznab:attr name=\"category\" value=\"{NZ_CAT}\"/><newznab:attr name=\"size\" value=\"{it['size']}\"/>{tvdb}</item>")
+            f"<newznab:attr name=\"category\" value=\"{it.get('cat', NZ_CAT)}\"/><newznab:attr name=\"size\" value=\"{it['size']}\"/>{tvdb}</item>")
     return ('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
             f'<channel><title>anibel</title><newznab:response offset="0" total="{len(items)}"/>{"".join(rows)}</channel></rss>')
 
@@ -1264,11 +1306,14 @@ def serve_newznab(port):
                     return self.reply(200, nz_caps())
                 if t == "get":
                     return self.reply(200, nz_nzb(qs.get("id", "")), "application/x-nzb")
-                if t not in ("search", "tvsearch"):
+                if t not in ("search", "tvsearch", "movie"):
                     return self.error(202, f"function {t!r} not available")
-                if cat and not any(c // 1000 == NZ_CAT // 1000 for c in cat):
+                want = NZ_MOVIES if t == "movie" else NZ_CAT
+                if cat and not any(c // 1000 == want // 1000 for c in cat):
                     return self.reply(200, nz_feed([], base))
                 q = qs.get("q", "").strip()
+                if t == "movie":  # by title only; no RSS for films
+                    return self.reply(200, nz_feed(nz_film_search(q) if q else [], base))
                 season = int(qs["season"]) if qs.get("season", "").isdigit() else None
                 ep = int(qs["ep"]) if qs.get("ep", "").isdigit() else None
                 tvdbid = int(qs["tvdbid"]) if qs.get("tvdbid", "").isdigit() else None

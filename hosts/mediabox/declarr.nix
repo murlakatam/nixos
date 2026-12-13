@@ -380,7 +380,19 @@
       qualityDefinition = radarrSizes;
       customFormatSet = hevcFormat // baravikFormat // anibelFormat;
       qualityProfilePatch = radarrProfiles;
-      downloadClient = transmission {movieImportedCategory = "radarr";};
+      downloadClient =
+        transmission {movieImportedCategory = "radarr";}
+        // {
+          # anibel film grabs: as Sonarr's below, with its own folders (each app would import the other's grabs).
+          anibel = {
+            name = "anibel";
+            implementation = "UsenetBlackhole";
+            fields = {
+              nzbFolder = "/srv/media/Transmission/repack/anibel/blackhole/radarr/nzb";
+              watchFolder = "/srv/media/Transmission/repack/anibel/blackhole/radarr/done";
+            };
+          };
+        };
       rootFolder = [
         "/srv/media/Media/Movies/Regular"
         "/srv/media/Media/Movies/Kids"
@@ -519,8 +531,8 @@
           };
         }
         // {
-          # anibel.net Belarusian dubs: anibel-newznab.service (anibel.nix), series only (TV category, so
-          # Prowlarr pushes it to Sonarr, not Radarr). No key: it listens on 127.0.0.1 only.
+          # anibel.net Belarusian dubs: anibel-newznab.service (anibel.nix), series (TV, Prowlarr pushes it to
+          # Sonarr) and films (Movies, to Radarr; by title only). No key: it listens on 127.0.0.1 only.
           "anibel" = {
             indexerName = "Generic Newznab";
             appProfileId = "anibel";

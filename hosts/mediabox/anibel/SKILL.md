@@ -86,14 +86,15 @@ changed or the site is down). On 3, report the message to the user; don't work a
 "Overlord II", else from an alt title; "Part 2" is not a season; else 1;
 size estimated from the stream bitrate; for a Google Drive file, resolution and codec come from its header). Searches by TVDB id use the show's title + aliases from TVmaze, so
 anime under a romaji title on anibel are found (Nige Jouzu no Wakagimi = The Elusive Samurai); those releases
-are named after the TVDB title. Series only. App profile `anibel`: automatic and interactive search,
+are named after the TVDB title. Films: Radarr searches by title (+ year); a dubbed film whose en/be/ru/alt title
+equals it gives one release, `Your.Name.2016.1080p.WEB-DL.AAC.HEVC-anibel`, named after the searched title. App profile `anibel`: automatic and interactive search,
 no RSS. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
 missing episode that anibel has dubbed gets it from anibel. Profiles never upgrade, so existing files stay.
 
-A grab goes to Sonarr's download client `anibel` (Usenet Blackhole): Sonarr writes the .nzb into
-`repack/anibel/blackhole/nzb/`, `anibel-fetch.service` fetches the episode, then moves the finished folder
-into `blackhole/done/` in one rename; Sonarr imports (moves) it from there. Each grab shows in `anibel status`.
+A grab goes to Sonarr's (or Radarr's) download client `anibel` (Usenet Blackhole): it writes the .nzb into
+`repack/anibel/blackhole/nzb/` (Radarr: `blackhole/radarr/nzb/`), `anibel-fetch.service` fetches the episode, then moves the finished folder
+into `done/` next to it in one rename; the app imports (moves) it from there. Each grab shows in `anibel status`.
 
-- A failed grab is invisible to Sonarr (blackhole has no failed state): it stays in Sonarr's queue. Check
-  `anibel status`, then remove it from the queue (`arr-tools sonarr.queue` / `sonarr.queue.remove`) and retry.
-- `anibel add` stays the way to add a series that isn't in Sonarr, or to import without a search.
+- A failed grab is invisible to the app (blackhole has no failed state): it stays in its queue. Check
+  `anibel status`, then remove it from the queue (`arr-tools sonarr.queue` / `radarr.queue`, `.queue.remove`) and retry.
+- `anibel add` stays the way to add a series that isn't in Sonarr (films: they must be in Radarr), or to import without a search.

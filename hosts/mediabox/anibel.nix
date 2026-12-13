@@ -31,8 +31,8 @@ in {
   systemd.paths.anibel-fetch = {
     description = "anibel fetch queue: start anibel-fetch.service when a request is queued";
     wantedBy = ["paths.target"];
-    # Also: a Sonarr grab (.nzb in its Usenet Blackhole folder, see `blackhole` in anibel.py).
-    pathConfig.PathExistsGlob = ["${staging}/queue/*.json" "${staging}/blackhole/nzb/*.nzb"];
+    # Also: a Sonarr or Radarr grab (.nzb in its Usenet Blackhole folder, see `blackhole` in anibel.py).
+    pathConfig.PathExistsGlob = ["${staging}/queue/*.json" "${staging}/blackhole/nzb/*.nzb" "${staging}/blackhole/radarr/nzb/*.nzb"];
   };
 
   systemd.services.anibel-fetch = {
