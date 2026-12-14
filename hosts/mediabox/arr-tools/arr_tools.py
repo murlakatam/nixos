@@ -1333,23 +1333,33 @@ def op_library_rename(m, args):
     roots = {os.path.normpath(str(r.get("path", ""))) for arr in (m.radarr, m.sonarr) for r in arr.get("rootfolder") or []}
     if old in roots or old == lib:
         raise OpError("old must not be a root folder")
+    into = None
+    if args.get("series"):  # a loose episode file into this Sonarr series' folder; Sonarr rescans and takes it
+        into = os.path.normpath(str(m.sonarr.get(f"series/{positive_int(args, 'series')}").get("path") or ""))
+        if not os.path.isfile(old) or not in_root(new, into) or new == into:
+            raise OpError(f"--series: old must be a file and new inside {into}")
     managed = [str(x.get("path") or "") for x in m.radarr.get("movie") or []] + \
               [str(x.get("path") or "") for x in m.sonarr.get("series") or []]
     for p in (os.path.normpath(x) for x in managed if x):
-        if in_root(old, p) or in_root(p, old) or in_root(new, p):
+        if in_root(old, p) or in_root(p, old) or (in_root(new, p) and p != into):
             raise OpError(f"{p} is managed by Radarr/Sonarr: use radarr.move / sonarr.move / sonarr.rename")
     with m.lock:  # not during a library.swap
         try:
             os.makedirs(os.path.dirname(new), exist_ok=True)
             os.rename(old, new)
+            if into and os.path.dirname(old) not in roots and not os.listdir(os.path.dirname(old)):
+                os.rmdir(os.path.dirname(old))  # the loose episode's own folder, now empty
         except OSError as e:
             raise OpError(f"rename failed: {e.strerror}")
     scans = []
-    for p in dict.fromkeys((os.path.dirname(old), os.path.dirname(new))):
+    gone = os.path.dirname(old)
+    for p in dict.fromkeys((gone if os.path.isdir(gone) else os.path.dirname(gone), os.path.dirname(new))):
         try:
             scans.append(op_plex_scan(m.plex, {"path": p}))
         except OpError as e:
             scans.append({"path": p, "error": str(e)})
+    if into:
+        scans.append(command_view(m.sonarr.post("command", {"name": "RescanSeries", "seriesId": positive_int(args, "series")})))
     log(f"library.rename {old} -> {new}")
     return {"old": old, "new": new, "plex": scans}
 
@@ -1568,6 +1578,7 @@ def main():
     s = sub.add_parser("library.rename", help="rename/move a file or folder Radarr/Sonarr don't manage, then Plex-scan")
     s.add_argument("--old", required=True, help="under /srv/media/Media")
     s.add_argument("--new", required=True, help="under /srv/media/Media; must not exist (parents are created)")
+    s.add_argument("--series", type=int, help="Sonarr series id: new may be inside its folder (an episode file); Sonarr rescans")
     s = sub.add_parser("library.purge-replaced", help="delete repack/.replaced/<date>/ older than 7 days")
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only report")
     s = sub.add_parser("sonarr.series", help="series already in Sonarr")

@@ -168,6 +168,9 @@ arr-tools library.rename --old "/srv/media/Media/TV Shows/Kids/Мама Му і 
   overwrites; missing parent folders are created. Plex-scans the old and new parent folders.
 - Refused for anything inside a Radarr movie / Sonarr series folder (use radarr.move, sonarr.move,
   sonarr.rename) and for root folders.
+- `--series N`: a loose episode file (e.g. a special sitting in Movies/) into Sonarr series N's folder, as
+  `Season 04/Show - S04E44 - Title.ext`; Sonarr rescans and takes it (then `sonarr.rename` for its naming).
+  Its old folder is removed if that leaves it empty.
 - For Plex: TV as `Show (Year) {tvdb-N}/Season 01/Show - S01E01 - Title.ext` (Specials = `Season 00`),
   movies as `Title (Year) {tmdb-N}/<file>`; or keep the name and use plex.match (movies).
 
