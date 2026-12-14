@@ -103,11 +103,12 @@ class Plex:
         self.url = url.rstrip("/")
         self.token = token
 
-    def get(self, endpoint, **params):  # not "path": plex.scan passes path= as a query param
+    def get(self, endpoint, http_method="GET", **params):  # not "path": plex.scan passes path= as a query param
         url = f"{self.url}/{endpoint}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={"X-Plex-Token": self.token, "Accept": "application/json"})
+        req = urllib.request.Request(url, headers={"X-Plex-Token": self.token, "Accept": "application/json"},
+                                     method=http_method)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 data = r.read()
@@ -402,9 +403,8 @@ def op_transmission_files(tr, args):
     return {**pick(t, "id", "name", "downloadDir"), "files": files}
 
 
-def op_plex_scan(plex, args):
-    """Partial scan of one directory, in the library whose location covers it (longest match)."""
-    d = under(args.get("path"), PLEX_ROOTS, "path")
+def plex_section(plex, d):
+    """-> (section, path as that section knows it) for a path under PLEX_ROOTS (longest location match)."""
     forms = [d] + [b + d[len(a):] for a, b in PLEX_ALIASES if d == a or d.startswith(a + "/")]
     best = None
     sections = ((plex.get("library/sections") or {}).get("MediaContainer") or {}).get("Directory") or []
@@ -416,9 +416,58 @@ def op_plex_scan(plex, args):
                     best = (sec, lp, f)
     if best is None:
         raise OpError("no Plex library covers that path")
-    sec, _, f = best
+    return best[0], best[2]
+
+
+def op_plex_scan(plex, args):
+    """Partial scan of one directory, in the library whose location covers it."""
+    sec, f = plex_section(plex, under(args.get("path"), PLEX_ROOTS, "path"))
     plex.get(f"library/sections/{urllib.parse.quote(str(sec.get('key')))}/refresh", path=f)
     return {"section": sec.get("title"), "path": f, "scanStarted": True}
+
+
+def plex_movie(plex, args):
+    """The Plex movie item whose media part is this file."""
+    sec, f = plex_section(plex, under(args.get("file"), PLEX_ROOTS, "file"))
+    if sec.get("type") != "movie":
+        raise OpError(f"{sec.get('title')!r} is not a movie library")
+    res = plex.get(f"library/sections/{urllib.parse.quote(str(sec.get('key')))}/all", type=1) or {}
+    items = (res.get("MediaContainer") or {}).get("Metadata") or []
+    for m in items:
+        if any(p.get("file") == f for md in m.get("Media") or [] for p in md.get("Part") or []):
+            return m
+    raise OpError("Plex has no movie with that file (plex.scan its folder first)")
+
+
+def plex_candidates(plex, rk, args):
+    title = args.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise OpError("title must be a non-empty string (a name, or tmdb-<id> / imdb-tt<id>)")
+    params = {"manual": 1, "title": title}
+    if args.get("year") is not None:
+        params["year"] = positive_int(args, "year")
+    res = plex.get(f"library/metadata/{rk}/matches", **params) or {}
+    return [pick(r, "guid", "name", "year", "score") for r in (res.get("MediaContainer") or {}).get("SearchResult") or []]
+
+
+def op_plex_matches(plex, args):
+    """What Plex matched a movie file to now, and its candidates for a title (Fix Match search)."""
+    m = plex_movie(plex, args)
+    return {"current": pick(m, "ratingKey", "title", "year", "guid"),
+            "candidates": plex_candidates(plex, m.get("ratingKey"), args)[:10]}
+
+
+def op_plex_match(plex, args):
+    """Fix Match: set a movie file's Plex item to one candidate of plex.matches (same title/year search)."""
+    m = plex_movie(plex, args)
+    rk = m.get("ratingKey")
+    hit = [c for c in plex_candidates(plex, rk, args) if c.get("guid") == args.get("guid")]
+    if not hit:
+        raise OpError("guid is not among the candidates for that title/year (see plex.matches)")
+    plex.get(f"library/metadata/{rk}/match", http_method="PUT", guid=hit[0]["guid"], name=hit[0].get("name", ""),
+             year=hit[0].get("year", ""))
+    log(f"plex.match {args.get('file')} -> {hit[0]}")
+    return {"ratingKey": rk, "was": pick(m, "title", "year"), "now": hit[0]}
 
 
 # ---- slice 3: donors (Prowlarr search -> Transmission repack/) ---------------
@@ -1252,6 +1301,8 @@ OPS = {
     "radarr.command": ("radarr", op_radarr_command),
     "transmission.files": ("transmission", op_transmission_files),
     "plex.scan": ("plex", op_plex_scan),
+    "plex.matches": ("plex", op_plex_matches),
+    "plex.match": ("plex", op_plex_match),
     "prowlarr.search": ("prowlarr", op_prowlarr_search),
     "transmission.add": ("donors", op_transmission_add),
     "transmission.select": ("transmission", op_transmission_select),
@@ -1403,6 +1454,14 @@ def main():
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("plex.scan", help="Plex partial scan of one directory")
     s.add_argument("--path", required=True, help="under /srv/media/Media")
+    for name, desc in (("plex.matches", "a movie file's current Plex match and candidates for a title"),
+                       ("plex.match", "Fix Match: set a movie file's Plex match to a candidate guid")):
+        s = sub.add_parser(name, help=desc)
+        s.add_argument("--file", required=True, help="movie file under /srv/media/Media")
+        s.add_argument("--title", required=True, help="search title, or tmdb-<id> / imdb-tt<id>")
+        s.add_argument("--year", type=int)
+        if name == "plex.match":
+            s.add_argument("--guid", required=True, help="a candidate guid from plex.matches")
     s = sub.add_parser("prowlarr.search", help="search indexers; results carry handles, never URLs")
     s.add_argument("--query", required=True)
     s.add_argument("--indexer", dest="indexers", action="append", help="indexer name (repeatable), e.g. RuTracker")

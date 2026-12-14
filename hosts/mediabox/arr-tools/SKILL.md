@@ -1,6 +1,6 @@
 ---
 name: arr-tools
-description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB or Radarr id, queue, queue item removal, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, queue item removal, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
+description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB or Radarr id, queue, queue item removal, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, queue item removal, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan and Fix Match; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
 ---
 
 # arr-tools (mediabox)
@@ -51,6 +51,16 @@ arr-tools radarr.queue.remove --id 123 [--id ...]   # drop stale queue items (e.
 - Rescan after you changed a movie's files yourself (e.g. a repack swap).
 - Plex scan: only under `/srv/media/Media` (Radarr's paths; mapped to Plex's own paths for you). Partial
   scan of that one folder.
+
+```sh
+arr-tools plex.matches --file "/srv/media/Media/Movies/Kids/<file>.mkv" --title tmdb-1895 [--year 2005]
+                                       # current Plex match + candidates [guid, name, year, score]; --title is a
+                                       # name or tmdb-<id> / imdb-tt<id>
+arr-tools plex.match --file "<same>" --title tmdb-1895 [--year 2005] --guid "plex://movie/..."
+                                       # Fix Match: only a guid that same search returns
+```
+
+- Use it when Plex mismatches a file it can't parse (e.g. Belarusian titles) and renaming isn't wanted.
 
 ## Donor torrents (langrepack: audio from another release)
 
