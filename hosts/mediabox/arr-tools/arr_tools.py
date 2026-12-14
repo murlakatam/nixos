@@ -478,8 +478,8 @@ def op_plex_match(plex, args):
     hit = [c for c in plex_candidates(plex, rk, args) if c.get("guid") == args.get("guid")]
     if not hit:
         raise OpError("guid is not among the candidates for that title/year (see plex.matches)")
-    plex.get(f"library/metadata/{rk}/match", http_method="PUT", guid=hit[0]["guid"], name=hit[0].get("name", ""),
-             year=hit[0].get("year", ""))
+    year = {"year": hit[0]["year"]} if hit[0].get("year") else {}  # Plex answers 400 to an empty year
+    plex.get(f"library/metadata/{rk}/match", http_method="PUT", guid=hit[0]["guid"], name=hit[0].get("name", ""), **year)
     log(f"plex.match {args.get('file')} -> {hit[0]}")
     return {"ratingKey": rk, "was": pick(m, "title", "year"), "now": hit[0]}
 
