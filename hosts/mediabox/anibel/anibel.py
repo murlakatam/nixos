@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -1019,6 +1020,150 @@ def add(args):
     say("done")
 
 
+# ---- local index (anibel-index.service) ---------------------------------------
+#
+# The whole catalogue (~850 titles: a few getMediaList pages) in a small SQLite DB, crawled hourly. The feed
+# searches it (any word order, word prefixes, en/be/ru/alt; anibel's own search ranks badly) and lists the
+# dubbed episodes/films that appeared since the previous crawl (RSS). Public catalogue data: world-readable.
+
+INDEX = os.environ.get("ANIBEL_INDEX", "/var/lib/anibel-index/index.sqlite")
+INDEX_PAGE = 200
+INDEX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS titles (slug TEXT PRIMARY KEY, media_type TEXT, content_type TEXT, kind TEXT, year INT,
+  title TEXT, dub TEXT, sub TEXT);
+CREATE TABLE IF NOT EXISTS dubs (slug TEXT, episode INT, seen REAL, PRIMARY KEY (slug, episode));
+"""
+_ix = {"mtime": None, "titles": None}
+_ix_lock = threading.Lock()
+
+
+def episode_numbers(eps, typ):
+    return sorted({int(e["episode"]) for e in eps if isinstance(e, dict) and e.get("type") == typ and isinstance(e.get("episode"), (int, float)) and e["episode"] == int(e["episode"])})
+
+
+def crawl_list(media_type):
+    docs = []
+    while True:
+        reply = gql(f"query($o:Int!,$n:Int!){{getMediaList(offset:$o,limit:$n,mediaType:{media_type})"
+                    f"{{totalDocs docs{{{MEDIA_FIELDS} episodes{{type episode}}}}}}}}", o=len(docs), n=INDEX_PAGE)
+        if reply.get("errors"):
+            raise ApiChanged(f"getMediaList: {reply['errors'][0].get('message')}")
+        page = need(reply["data"], "getMediaList", dict, "getMediaList")
+        total = need(page, "totalDocs", int, "getMediaList")
+        got = need(page, "docs", list, "getMediaList")
+        docs += got
+        if len(docs) >= total or not got:
+            break
+    if len(docs) != total:
+        raise ApiChanged(f"getMediaList {media_type}: {len(docs)} titles of totalDocs {total}")
+    return docs
+
+
+def crawl_released():
+    """{(slug, episode): seconds} from anibel's updates list (the latest dubbed episode per title, dated)."""
+    reply = gql("query{getUpdatesList(offset:0,limit:500,type:DUB){docs{slug num released}}}")
+    if reply.get("errors"):
+        raise ApiChanged(f"getUpdatesList: {reply['errors'][0].get('message')}")
+    docs = need(need(reply["data"], "getUpdatesList", dict, "getUpdatesList"), "docs", list, "getUpdatesList")
+    return {(d.get("slug"), d.get("num")): (d.get("released") or 0) / 1000 for d in docs if isinstance(d, dict)}
+
+
+def crawl():
+    """Replace the catalogue; record each newly dubbed episode with the time it was first seen. The first crawl
+    is a baseline: anibel's release date where its updates list has one, else 0 (never listed as new)."""
+    rows = {}
+    for t in MEDIA_TYPES:
+        for m in crawl_list(t):
+            slug = need(m, "slug", str, "getMediaList")
+            if not SLUG.match(slug):  # a stray entry whose slug is a player URL: nothing can fetch it
+                continue
+            eps = need(m, "episodes", list, f"getMediaList {slug}")
+            rows[slug] = (slug, t, m.get("contentType"), kind_of(m.get("contentType"), eps),
+                          m.get("year") if isinstance(m.get("year"), int) else None,
+                          json.dumps(m.get("title") or {}, ensure_ascii=False),
+                          json.dumps(episode_numbers(eps, "dub")), json.dumps(episode_numbers(eps, "sub")))
+    released = crawl_released()
+    db = sqlite3.connect(INDEX)
+    try:
+        db.executescript(INDEX_SCHEMA)
+        old = db.execute("SELECT count(*) FROM titles").fetchone()[0]
+        if len(rows) < old // 2:
+            raise ApiChanged(f"catalogue shrank from {old} to {len(rows)} titles; index kept as it was")
+        now = time.time()
+        with db:
+            known = set(db.execute("SELECT slug, episode FROM dubs"))
+            new = [(r[0], n, (now if old else released.get((r[0], n), 0))) for r in rows.values()
+                   for n in json.loads(r[6]) if (r[0], n) not in known]
+            db.execute("DELETE FROM titles")
+            db.executemany("INSERT INTO titles VALUES (?,?,?,?,?,?,?,?)", list(rows.values()))
+            db.executemany("INSERT INTO dubs VALUES (?,?,?)", new)
+            db.execute("DELETE FROM dubs WHERE slug NOT IN (SELECT slug FROM titles)")
+    finally:
+        db.close()
+    kinds = {}
+    for r in rows.values():
+        kinds[r[3]] = kinds.get(r[3], 0) + 1
+    return {"titles": len(rows), "kinds": kinds, "newDubbed": len(new) if old else 0, "baseline": not old}
+
+
+def index_titles():
+    """The index as search()-like dicts (+ dub, names, seen {episode: time}), re-read when the file changes;
+    None when there is none yet (the callers then ask anibel live)."""
+    try:
+        mtime = os.stat(INDEX).st_mtime
+    except OSError:
+        return None
+    with _ix_lock:
+        if _ix["mtime"] == mtime:
+            return _ix["titles"]
+    try:
+        db = sqlite3.connect(f"file:{INDEX}?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT slug, media_type, content_type, kind, year, title, dub, sub FROM titles").fetchall()
+            seen = db.execute("SELECT slug, episode, seen FROM dubs").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        print(f"index: {e}", file=sys.stderr, flush=True)
+        return None
+    by_slug = {}
+    for slug, ep, t in seen:
+        by_slug.setdefault(slug, {})[ep] = t
+    titles = []
+    for slug, mt, ct, kind, year, title, dub, sub in rows:
+        title, dub, sub = json.loads(title), json.loads(dub), json.loads(sub)
+        names = {nz_norm(c) for c in [title.get("en"), title.get("be"), title.get("ru"), *(title.get("alt") or []), slug] if c} - {""}
+        titles.append({"slug": slug, "mediaType": mt, "kind": kind, "contentType": ct, "year": year, "title": title,
+                       "dubEpisodes": len(dub), "subEpisodes": len(sub), "dub": dub, "names": sorted(names),
+                       "seen": by_slug.get(slug, {})})
+    with _ix_lock:
+        _ix.update(mtime=mtime, titles=titles)
+    return titles
+
+
+def index_search(titles, q, limit):
+    """Titles with a name (en/be/ru/alt/slug) that has a word starting with each word of q, in any order. Exact
+    names first, then names starting with q, then the rest; more dubbed episodes first within each."""
+    full = nz_norm(q)
+    words = full.split()
+    if not words:
+        return []
+    hits = []
+    for t in titles:
+        split = [n.split() for n in t["names"]]
+        if any(all(any(w.startswith(x) for w in n) for x in words) for n in split):
+            rank = 0 if full in t["names"] else 1 if any(n.startswith(full) for n in t["names"]) else 2
+            hits.append((rank, -t["dubEpisodes"], t["slug"], t))
+    hits.sort(key=lambda h: h[:3])
+    return [h[3] for h in hits[:limit]]
+
+
+def find(q, limit):
+    """Title search for the feed: the local index when there is one, else anibel's own search."""
+    titles = index_titles()
+    return index_search(titles, q, limit) if titles else search(q, limit)
+
+
 # ---- newznab: anibel as a Prowlarr indexer (anibel-newznab.service) -------------
 #
 # A read-only Newznab feed on 127.0.0.1, added to Prowlarr as "Generic Newznab" (declarr), which syncs it
@@ -1141,7 +1286,7 @@ def nz_release(slug, info, ep):
 
 def nz_search(q, season, ep):
     out = []
-    for hit in search(q, 20):
+    for hit in find(q, 20):
         if hit["kind"] != "series" or not hit["dubEpisodes"]:
             continue
         info = nz_title(hit["slug"])
@@ -1163,7 +1308,7 @@ def nz_film_search(q):
     want, out, seen = nz_norm(name), [], set()
     # 'Frozen 2': anibel's search ranks every '... 2' above it; 'Frozen' finds it
     bare = re.match(r"^(.*\S)\s+\d{1,2}$", name)
-    for hit in search(name, 20) + (search(bare.group(1), 20) if bare else []):
+    for hit in find(name, 20) + (find(bare.group(1), 20) if bare else []):
         if hit["slug"] in seen or hit["kind"] != "film" or not hit["dubEpisodes"]:
             continue
         seen.add(hit["slug"])
@@ -1213,7 +1358,7 @@ def nz_by_tvdb(tvdbid, season, ep):
     want = {nz_norm(n) for n in names} - {""}
     seen, out = set(), []
     for n in names:
-        for hit in search(n, 20):
+        for hit in find(n, 20):
             if hit["slug"] in seen or hit["kind"] != "series" or not hit["dubEpisodes"]:
                 continue
             seen.add(hit["slug"])
@@ -1406,6 +1551,7 @@ def main(argv=None):
     a = sub.add_parser("search", help="find anime/cinema by title (en, be, ru, alt)")
     a.add_argument("query", nargs="+")
     a.add_argument("--limit", type=int, default=20)
+    a.add_argument("--local", action="store_true", help="search the local index (any word order, word prefixes) instead of anibel's search")
     a.add_argument("--json", action="store_true")
     a = sub.add_parser("show", help="one title: episodes, dub/sub, host, audio languages, durations")
     a.add_argument("slug")
@@ -1432,13 +1578,22 @@ def main(argv=None):
     a.add_argument("--tmdb", type=int, help="film: TMDB id (must already be in Radarr)")
     a = sub.add_parser("rm", help="delete a folder under the staging dir (done by the worker, which owns the files)")
     a.add_argument("folder", help=f"folder name under {STAGING}, e.g. a slug, or .work/<name> (segments kept for a resume)")
+    a = sub.add_parser("index", help=f"(anibel-index.service only) crawl the catalogue into {INDEX}")
+    a.add_argument("--json", action="store_true")
     sub.add_parser("work", help="(anibel-fetch.service only) run the queued fetch requests")
     a = sub.add_parser("serve-newznab", help="(anibel-newznab.service only) Newznab feed for Prowlarr on 127.0.0.1")
     a.add_argument("--port", type=int, default=9697)
     args = p.parse_args(argv)
     try:
         if args.cmd == "search":
-            res = search(" ".join(args.query), args.limit)
+            q = " ".join(args.query)
+            if args.local:
+                titles = index_titles()
+                if titles is None:
+                    raise NotFound(f"no local index at {INDEX} yet (anibel-index.timer crawls hourly)")
+                res = [{k: v for k, v in t.items() if k not in ("dub", "names", "seen")} for t in index_search(titles, q, args.limit)]
+            else:
+                res = search(q, args.limit)
             json.dump(res, sys.stdout, ensure_ascii=False, indent=1) if args.json else print_search(res)
         elif args.cmd == "show":
             res = show(args.slug, parse_episodes(args.episodes))
@@ -1464,6 +1619,9 @@ def main(argv=None):
             for r in [] if args.json else res:
                 print(f"{r['id']}  {r['state']:7} {r.get('op') or 'fetch'} {r['slug']} eps {r['episodes'] or 'all'}{' audio-only' if r['audioOnly'] else ''}  {len(r['files'])} file(s)")
                 print(f"    {r['progress'] or r['last'] or ''}")
+        elif args.cmd == "index":
+            res = crawl()
+            json.dump(res, sys.stdout, indent=1) if args.json else print(f"index: {res['titles']} titles " + json.dumps(res["kinds"]) + (" (baseline)" if res["baseline"] else f", {res['newDubbed']} newly dubbed episode(s)"))
         elif args.cmd == "serve-newznab":
             serve_newznab(args.port)
         elif args.cmd == "work":

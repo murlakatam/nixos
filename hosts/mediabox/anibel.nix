@@ -5,6 +5,7 @@
 # into repack/anibel/<slug>/. It parses untrusted media, so: network, but no home, no write outside its staging.
 # Step 3: `anibel add` (as eugene): fetch, then import via arr-tools (never over a library file), Plex scan, langrepack enqueue.
 # anibel-newznab.service: a read-only Newznab feed on 127.0.0.1:9697, the "anibel" indexer in Prowlarr (declarr.nix).
+# anibel-index.timer: hourly crawl of the catalogue into a local SQLite index the feed searches.
 {pkgs, ...}: let
   ffmpeg = pkgs.ffmpeg-headless;
   src =
@@ -75,6 +76,51 @@ in {
       CPUQuota = "200%";
       Nice = 10;
       IOSchedulingClass = "idle";
+    };
+  };
+
+  # Local index: the whole catalogue (a few GraphQL pages) into /var/lib/anibel-index/index.sqlite, hourly.
+  # anibel-newznab searches it and lists what got dubbed since (RSS); `anibel search --local` reads it too.
+  # Public catalogue data only, so the DB is world-readable (anibel-newznab is a DynamicUser).
+  systemd.services.anibel-index = {
+    description = "anibel index: crawl anibel.net's catalogue into /var/lib/anibel-index";
+    after = ["network-online.target"];
+    wants = ["network-online.target"];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${anibel}/bin/anibel index";
+      User = "anibel";
+      Group = "media";
+      StateDirectory = "anibel-index";
+      StateDirectoryMode = "0755";
+      UMask = "0022";
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
+      NoNewPrivileges = true;
+      CapabilityBoundingSet = "";
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      ProtectProc = "invisible";
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      LockPersonality = true;
+      SystemCallArchitectures = "native";
+      SystemCallFilter = ["@system-service" "~@privileged"];
+    };
+  };
+  systemd.timers.anibel-index = {
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnBootSec = "2min"; # also right after the deploy that adds it: the feed asks anibel live until then
+      OnUnitActiveSec = "1h";
+      RandomizedDelaySec = "5min";
     };
   };
 

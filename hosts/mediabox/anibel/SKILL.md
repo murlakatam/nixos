@@ -11,10 +11,14 @@ No torrents, no login. `anibel` uses the same public endpoints as anibel's own p
 ```sh
 anibel search fallout                 # anime + cinema only (manga/games dropped); matches en, be, ru and alt titles
 anibel search "attack on titan" --json
+anibel search --local rings lord      # the local index: any word order, word prefixes (same matching as the feed)
 anibel show Fallout-2-season          # slug from search; case-sensitive
 anibel show Bleach --episodes 1-3,5   # big series: limit the per-episode lookups
 anibel show tenki-no-ko --json        # full detail for scripts
 ```
+
+`--local` reads `/var/lib/anibel-index/index.sqlite`, the whole catalogue crawled hourly by `anibel-index.timer`
+(`journalctl -u anibel-index`); anibel's own search ranks badly (`Frozen 2` is buried under every `... 2`).
 
 `show` columns: `dub`/`sub` per episode, `host`, `audio` (languages of the audio renditions), `subs`,
 `duration`, `source` (the file name anibel encoded from: compare it with the library's release).
@@ -86,7 +90,8 @@ changed or the site is down). On 3, report the message to the user; don't work a
 "Overlord II", else from an alt title; "Part 2" is not a season; else 1;
 size estimated from the stream bitrate; for a Google Drive file, resolution and codec come from its header). Searches by TVDB id use the show's title + aliases from TVmaze, so
 anime under a romaji title on anibel are found (Nige Jouzu no Wakagimi = The Elusive Samurai); those releases
-are named after the TVDB title. Films: Radarr searches by title (+ year); a dubbed film whose en/be/ru/alt title
+are named after the TVDB title. Title searches use the local index (any word order, word prefixes; anibel's live search until the first crawl).
+Films: Radarr searches by title (+ year); a dubbed film whose en/be/ru/alt title
 equals it gives one release, `Your.Name.2016.1080p.WEB-DL.AAC.HEVC-anibel`, named after the searched title; a film query without a title (Radarr's indexer test) lists a few recent films. App profile `anibel`: automatic and interactive search,
 no RSS. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
 missing episode that anibel has dubbed gets it from anibel. Profiles never upgrade, so existing files stay.
