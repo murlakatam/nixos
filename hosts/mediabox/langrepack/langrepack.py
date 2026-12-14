@@ -889,6 +889,9 @@ def drop_donor(j, why, slot="donor"):
         return save(j, "bel_found", f"{why}; " + (f"removed torrent {t['id']}" if t and not err else f"torrent not removed ({err or 'not found'})"))
     if j.get("donor_key"):  # an episode: the season pack is shared, leave it
         return save(j, "review", f"{why}; season donor kept for the other episodes")
+    if j["donor"].get("anibel"):  # no torrent: the staging copy is anibel's (anibel rm)
+        j["donor"] = None
+        return save(j, "need_rus", f"{why}; anibel donor dropped, staging copy kept")
     t, err = find_torrent(j["donor"])
     if t:
         _, err = arr("transmission.remove", "--id", str(t["id"]))
@@ -1408,9 +1411,12 @@ def cmd_requeue(a):
     """Send a job in review back into the queue after a fix: need_rus (next donor), ready (merge again) or retag.
     need_rus also drops a donor still downloading (a dead torrent: no metadata for hours)."""
     (j,) = load_jobs([a.id]) or [None]
-    if not j or not (j["state"] == "review" or (j["state"] == "donor_download" and a.state == "need_rus")):
-        print("no such job in review (or donor_download, for need_rus)", file=sys.stderr)
+    if not j or not (j["state"] == "review" or (j["state"] in ("donor_download", "ready") and a.state == "need_rus")):
+        print("no such job in review (or donor_download/ready, for need_rus)", file=sys.stderr)
         return 2
+    if a.state == "need_rus" and not j.get("donor_key") and os.path.exists(j["path"]):
+        # the library file may have been replaced (LOTR: anibel's 1080p bel+eng in place of a rus release)
+        j["audio"] = [s["language"] for s in audio(apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False), j.get("track_langs")))]
     if a.loose:
         j["loose"] = True  # need_rus: the next donor's merge too (Alien: the user accepts the Goskino VO's ~40 ms)
     if a.state == "need_rus":
