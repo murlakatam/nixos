@@ -238,10 +238,59 @@ def season_card(eps, jobs, now):
             btn += '<button name=a value=sdown aria-label="season priority down">▼</button>'
         rows.append(f'<form method=post class=acts><input type=hidden name=t value="{TOKEN}">'
                     f'<input type=hidden name=id value="{e(pre)}">{btn}</form>')
+    rows.append(group_exempt(j0, eps, jobs))
     urgent = any(j["state"] in ("review", "confirm_lang") or j.get("question") for j in eps)
     inner = "".join(card(j, now, ep=True) for j in sorted(eps, key=lambda j: j["episode"]))
     rows.append(f'<details class=ex{" open" if urgent else ""}><summary>Episodes · {len(eps)}</summary>{inner}</details>')
     return '<article class="card">' + "".join(rows) + "</article>"
+
+
+def series_of(j):
+    return (j.get("series"), j.get("year"))
+
+
+def group(a, job, jobs):
+    """The episodes a season (s...) or series (r...) exempt button acts on: the job's season, or every season of its show."""
+    if not season_of(job):
+        return []
+    if a[0] == "r":
+        return [j for j in jobs if season_of(j) and series_of(j) == series_of(job)]
+    return [j for j in jobs if season_of(j) == season_of(job)]
+
+
+def group_commands(a, job, jobs, why):
+    """One `langrepack exempt|unexempt` per episode that can take it (finished or busy episodes are left as they are)."""
+    eps = group(a, job, jobs)
+    if a in ("sexempt", "rexempt") and why:
+        return [["exempt", "--", j["id"], f"{why} (user, web)"] for j in eps if j["state"] in EXEMPTABLE]
+    if a in ("sunexempt", "runexempt"):
+        return [["unexempt", "--", j["id"], "user, web"] for j in eps if j["state"] == "exempt"]
+    return []
+
+
+def group_exempt(j0, eps, jobs):
+    """Season card: exempt (or unexempt) the season, or the whole show when it has more than one season."""
+    e = html.escape
+    hidden = f'<input type=hidden name=t value="{TOKEN}"><input type=hidden name=id value="{e(j0["id"])}">'
+    show = group("rexempt", j0, jobs)
+    many = len({season_of(j) for j in show}) > 1
+    out = ""
+    n, ns = (sum(1 for j in js if j["state"] in EXEMPTABLE) for js in (eps, show))
+    if n or (many and ns):
+        btn = f'<button name=a value=sexempt>Exempt season ({n})</button>' if n else ""
+        if many and ns:
+            btn += f'<button name=a value=rexempt>Exempt whole series ({ns})</button>'
+        out += (f'<details class=ex><summary>Exempt…</summary><form method=post class=acts>{hidden}'
+                '<input name=why maxlength=200 placeholder="why (e.g. no Russian dub exists)" required>'
+                f'{btn}</form><p class="sub">Counts are the episodes waiting or in review;'
+                ' finished or busy ones stay as they are.</p></details>')
+    n, ns = (sum(1 for j in js if j["state"] == "exempt") for js in (eps, show))
+    btn = f'<button name=a value=sunexempt>Unexempt season ({n})</button>' if n else ""
+    if many and ns > n:
+        btn += f'<button name=a value=runexempt>Unexempt whole series ({ns})</button>'
+    if btn:
+        out += f'<form method=post class=acts>{hidden}{btn}</form>'
+    return out
 
 
 def items(jobs, now):
@@ -476,6 +525,8 @@ class Handler(BaseHTTPRequestHandler):
         a, jid, why = f.get("a", ""), f.get("id", ""), " ".join(f.get("why", "").split())[:500]
         jobs = load_jobs()
         job = next((j for j in jobs if j["id"] == jid), None)
+        if a in GROUP:
+            return self.group_post(a, job, jobs, why)
         argv = season_command(a, jid, jobs) if a in ("snext", "sup", "sdown") else command(a, job, why) if job else None
         if not argv:
             audit(a, jid, "refused: not allowed in this state")
@@ -496,6 +547,31 @@ class Handler(BaseHTTPRequestHandler):
             FLASH[:] = [(False, f"{title}: {a} failed" + (f"\n{out[-600:]}" if out else ""))]
         self.back()
 
+    def group_post(self, a, job, jobs, why):
+        """Season/series exempt: one CLI call per episode; stops at the first failure (busy queue: press again)."""
+        cmds = group_commands(a, job, jobs, why) if job else []
+        if not cmds:
+            audit(a, (job or {}).get("id", "-"), "refused: nothing to do")
+            FLASH[:] = [(False, f"{a}: no episode to change (page was out of date?)")]
+            return self.back()
+        done, out, rc = 0, "", 0
+        for argv in cmds:
+            try:
+                r = subprocess.run([CLI] + argv, capture_output=True, text=True, timeout=60)
+                rc, out = r.returncode, (r.stdout + r.stderr).strip()
+            except subprocess.TimeoutExpired:
+                rc, out = -1, "timed out"
+            if rc:
+                break
+            done += 1
+        audit(a, job["id"], f"rc={rc} {done}/{len(cmds)}")
+        what = f"{job.get('series')} · " + ("whole series" if a[0] == "r" else f"Season {job['season']}")
+        msg = f"{what}: {done} of {len(cmds)} episodes {DONE[a[1:]]}"
+        if rc == 75:
+            out = "The queue is busy (the timer is running): press again shortly for the rest."
+        FLASH[:] = [(not rc, msg + (f"\n{out[-600:]}" if rc and out else ""))]
+        self.back()
+
     def back(self):
         """Post/redirect/get, to the tab the button was on (the Referer: same-origin only).
         serve strips its /langrepack prefix from our path, so the browser path is fixed."""
@@ -509,6 +585,7 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write((fmt % args) + "\n")
 
 
+GROUP = ("sexempt", "rexempt", "sunexempt", "runexempt")  # season/series buttons: one CLI call per episode
 DONE = {  # what a button did, for the message after it
     "next": "now first in the queue",
     "up": "moved up one place in the queue",
