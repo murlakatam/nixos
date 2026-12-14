@@ -193,7 +193,9 @@ def hls_details(video_id):
     if not re.match(r"^https://[a-z0-9.-]+\.anibel\.stream$", host) or not hls.startswith("/"):
         raise ApiChanged(f"{where}: unexpected host/hls {host!r} {hls!r}")
     meta = need(v, "meta", dict, where)
-    subs = [s.get("path") for s in (v.get("subtitles") or []) if isinstance(s, dict) and s.get("path")]
+    # Only absolute URLs: some entries have a bare "/subtitles/<id>/....ass" that exists on no host (anibel.net
+    # answers it with its web page); a fetch would fail on it.
+    subs = [s.get("path") for s in (v.get("subtitles") or []) if isinstance(s, dict) and str(s.get("path") or "").startswith("https://")]
     master_url = host + hls
     master = request(master_url)[0].decode("utf-8", "replace")
     if not master.startswith("#EXTM3U"):
@@ -530,7 +532,7 @@ def fetch_track(url, dest, label, status, n_done, n_all):
 
 def probe(path):
     r = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
-                        "format=duration:stream=index,codec_type,codec_name:stream_tags=language",
+                        "format=duration:stream=index,codec_type,codec_name:stream_tags=language,DURATION",
                         "-of", "json", path], capture_output=True, text=True, timeout=300)
     if r.returncode:
         raise RuntimeError(f"ffprobe {os.path.basename(path)}: {r.stderr.strip()[-300:]}")
@@ -650,8 +652,13 @@ def check_output(dest, audio_only, want_duration, label):
     if not audio_only and not any(s["codec_type"] == "video" for s in streams):
         raise RuntimeError(f"{label}: output has no video")
     got = float(info["format"].get("duration") or 0)
-    if want_duration and abs(got - want_duration) > 5:
-        raise RuntimeError(f"{label}: duration {got:.0f} s, anibel says {want_duration:.0f} s")
+    # Per track (mkv: the DURATION tag): none cut short. A dub may run past the video (Avatar: up to ~20 s of
+    # tail), and the file lasts as long as its longest track, so only the shortfall is strict.
+    for s in [s for s in streams if s["codec_type"] in ("video", "audio")] if want_duration else []:
+        m = re.match(r"^(\d+):(\d+):(\d+(?:\.\d+)?)$", (s.get("tags") or {}).get("DURATION", ""))
+        t = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else got
+        if not want_duration - 5 <= t <= want_duration + 60:
+            raise RuntimeError(f"{label}: {s['codec_type']} track {s['index']} lasts {t:.0f} s, anibel says {want_duration:.0f} s")
     return got
 
 
@@ -693,7 +700,7 @@ def run_request(req, status):
             size = os.path.getsize(dest)
             status.line(f"{label}: ok {os.path.basename(dest)} ({size / 1e9:.2f} GB, {hms(dur)}, {time.time() - t0:.0f} s)")
             files.append(dest)
-        except (ApiChanged, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        except (ApiChanged, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:  # ValueError: a bad URL
             status.line(f"{label}: FAILED: {e}  (rerun the same fetch to resume)")
             failed.append(n)
             if isinstance(e, ApiChanged) or "free on the media disk" in str(e):
