@@ -151,7 +151,7 @@ def source_of(ep, slug):
     url = need(ep, "url", str, where)
     res = need(ep, "resource", int, where)
     m = HLS_URL.match(url)
-    if res == 2 and m:
+    if m:  # anibel player; some films (Suzume) carry resource 1 here, not 2
         return {"type": ep["type"], "host": "hls", "id": m.group(1)}
     m = DRIVE_URL.match(url)
     if res == 1 and m:
