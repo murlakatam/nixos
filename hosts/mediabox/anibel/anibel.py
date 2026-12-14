@@ -95,8 +95,12 @@ def need(obj, key, typ, where):
 MEDIA_FIELDS = "slug mediaType contentType year status title{be en ru alt}"
 
 
-def kind_of(content_type):
-    return "film" if (content_type or "").lower() in FILM_CONTENT_TYPES else "series"
+def kind_of(content_type, episodes=()):
+    """anibel's contentType -> film/series. "cartoon" is both (Frozen, Arcane): a film when it has one episode."""
+    ct = (content_type or "").lower()
+    if ct == "cartoon":
+        return "film" if len({e.get("episode") for e in episodes or () if isinstance(e, dict)}) == 1 else "series"
+    return "film" if ct in FILM_CONTENT_TYPES else "series"
 
 
 def search(query, limit):
@@ -115,7 +119,7 @@ def search(query, limit):
         out.append({
             "slug": need(m, "slug", str, "search"),
             "mediaType": m["mediaType"],
-            "kind": kind_of(m.get("contentType")),
+            "kind": kind_of(m.get("contentType"), eps),
             "contentType": m.get("contentType"),
             "year": m.get("year"),
             "title": m.get("title") or {},
@@ -270,7 +274,7 @@ def show(slug, episodes=None):
     return {
         "slug": m["slug"],
         "mediaType": m.get("mediaType"),
-        "kind": kind_of(m.get("contentType")),
+        "kind": kind_of(m.get("contentType"), m.get("episodes")),
         "contentType": m.get("contentType"),
         "year": m.get("year"),
         "status": m.get("status"),
@@ -1091,7 +1095,7 @@ def nz_title(slug):
         if hit and time.time() - hit[0] < NZ_CACHE:
             return hit[1]
     m = media(slug)
-    kind = kind_of(m.get("contentType"))
+    kind = kind_of(m.get("contentType"), m.get("episodes"))
     if kind not in ("series", "film"):
         info = None
     else:
@@ -1156,10 +1160,13 @@ def nz_film_search(q):
     on anibel: Kimi no Na wa. = Your Name), with its year when anibel's is within a year of it."""
     m = TRAILING_YEAR.match(q)
     name, year = (m.group(1), int(m.group(2))) if m else (q, None)
-    want, out = nz_norm(name), []
-    for hit in search(name, 20):
-        if hit["kind"] != "film" or not hit["dubEpisodes"]:
+    want, out, seen = nz_norm(name), [], set()
+    # 'Frozen 2': anibel's search ranks every '... 2' above it; 'Frozen' finds it
+    bare = re.match(r"^(.*\S)\s+\d{1,2}$", name)
+    for hit in search(name, 20) + (search(bare.group(1), 20) if bare else []):
+        if hit["slug"] in seen or hit["kind"] != "film" or not hit["dubEpisodes"]:
             continue
+        seen.add(hit["slug"])
         t = hit["title"]
         if want not in {nz_norm(c) for c in [t.get("en"), t.get("be"), t.get("ru"), *(t.get("alt") or [])] if c}:
             continue
@@ -1230,8 +1237,28 @@ def nz_recent():
         if d.get("mediaType") not in MEDIA_TYPES or kind_of(d.get("contentType")) != "series" or not isinstance(d.get("num"), int):
             continue
         info = nz_title(d["slug"])
-        if info and d["num"] in info["dubbed"]:
+        if info and info["kind"] == "series" and d["num"] in info["dubbed"]:  # kind: a one-episode cartoon is a film
             out.append({**nz_release(d["slug"], info, d["num"]), "date": (d.get("released") or 0) / 1000})
+    return out
+
+
+def nz_recent_films(n=5):
+    """A film query without a title: a few dubbed films from the top of anibel's cinema list. Radarr tests an
+    indexer with such a query and refuses one that returns nothing; no RSS for films otherwise."""
+    reply = gql("query{getMediaList(offset:0,limit:40,mediaType:cinema){docs{slug contentType episodes{type episode}}}}")
+    if reply.get("errors"):
+        raise ApiChanged(f"getMediaList: {reply['errors'][0].get('message')}")
+    docs = need(need(reply["data"], "getMediaList", dict, "getMediaList"), "docs", list, "getMediaList")
+    out = []
+    for d in docs:
+        eps = d.get("episodes") or []
+        if kind_of(d.get("contentType"), eps) != "film" or not any(e.get("type") == "dub" for e in eps):
+            continue
+        info = nz_title(d["slug"])
+        if info and info["kind"] == "film" and isinstance(info["year"], int):
+            out.append(nz_release(d["slug"], info, info["dubbed"][0]))
+        if len(out) >= n:
+            break
     return out
 
 
@@ -1308,12 +1335,15 @@ def serve_newznab(port):
                     return self.reply(200, nz_nzb(qs.get("id", "")), "application/x-nzb")
                 if t not in ("search", "tvsearch", "movie"):
                     return self.error(202, f"function {t!r} not available")
-                want = NZ_MOVIES if t == "movie" else NZ_CAT
-                if cat and not any(c // 1000 == want // 1000 for c in cat):
-                    return self.reply(200, nz_feed([], base))
+                films = not cat or any(c // 1000 == NZ_MOVIES // 1000 for c in cat)
+                tv = not cat or any(c // 1000 == NZ_CAT // 1000 for c in cat)
                 q = qs.get("q", "").strip()
-                if t == "movie":  # by title only; no RSS for films
-                    return self.reply(200, nz_feed(nz_film_search(q) if q else [], base))
+                if t == "movie" or (t == "search" and films and not tv):  # films: by title; no title: a few recent
+                    return self.reply(200, nz_feed((nz_film_search(q) if q else nz_recent_films()) if films else [], base))
+                if not tv:
+                    return self.reply(200, nz_feed([], base))
+                if t == "search" and q and films:  # no category: series and films
+                    return self.reply(200, nz_feed((nz_search(q, None, None) + nz_film_search(q))[:100], base))
                 season = int(qs["season"]) if qs.get("season", "").isdigit() else None
                 ep = int(qs["ep"]) if qs.get("ep", "").isdigit() else None
                 tvdbid = int(qs["tvdbid"]) if qs.get("tvdbid", "").isdigit() else None

@@ -24,7 +24,7 @@ anibel show tenki-no-ko --json        # full detail for scripts
 - `host drive`: a full `[anibel dub] ...mkv` on Google Drive. Usually Belarusian audio only, one untagged
   track (`bel?`), no duration until fetched; `source` shows its name and size.
 - `sub` without `dub`: subtitles only, no Belarusian audio.
-- `kind`: `film` or `series` (from anibel's contentType, also in `--json`). One anibel slug = one season.
+- `kind`: `film` or `series` (from anibel's contentType, also in `--json`; a `cartoon` with one episode is a film). One anibel slug = one season.
 
 ## Fetch (download into staging)
 
@@ -87,7 +87,7 @@ changed or the site is down). On 3, report the message to the user; don't work a
 size estimated from the stream bitrate; for a Google Drive file, resolution and codec come from its header). Searches by TVDB id use the show's title + aliases from TVmaze, so
 anime under a romaji title on anibel are found (Nige Jouzu no Wakagimi = The Elusive Samurai); those releases
 are named after the TVDB title. Films: Radarr searches by title (+ year); a dubbed film whose en/be/ru/alt title
-equals it gives one release, `Your.Name.2016.1080p.WEB-DL.AAC.HEVC-anibel`, named after the searched title. App profile `anibel`: automatic and interactive search,
+equals it gives one release, `Your.Name.2016.1080p.WEB-DL.AAC.HEVC-anibel`, named after the searched title; a film query without a title (Radarr's indexer test) lists a few recent films. App profile `anibel`: automatic and interactive search,
 no RSS. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
 missing episode that anibel has dubbed gets it from anibel. Profiles never upgrade, so existing files stay.
 
