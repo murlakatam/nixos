@@ -557,6 +557,7 @@ INDEXERS = {"base": "baravik", "donor": "rutracker.org"}
 JUNK_CAT = re.compile(r"^(PC|Console|Audio/MP3|Books|XXX)")
 JUNK_TITLE = re.compile(r"\bOST\b|\bMP3\b|саундтрек|soundtrack|\(Score\)|isolated score|\(tracks|tracks\+\.cue", re.I)
 CUT = re.compile(r"урезанн|режиссёрск|режиссерск|extended|director'?s cut|расширенн", re.I)
+ABRIDGED = re.compile(r"урезанн", re.I)
 DUB = re.compile(r"\bdub\b|дубляж|дублированн", re.I)
 MVO = re.compile(r"\b[MD]VO\b|многоголос|двухголос", re.I)
 AVO = re.compile(r"\b(AVO|VO)\b|одноголос|авторск", re.I)
@@ -818,6 +819,9 @@ def next_donor(j):
     res, errs = [], []
     season = "eps" in j
     names = [j["title"]] + j["alt"]
+    # an extended or director's cut base syncs only with the same cut (LOTR RotK Extended, 15798 s: the theatrical
+    # donors it got, 11560 s, can't); a shortened (урезанн) donor never fits
+    want_cut = bool(CUT.search(os.path.basename(j.get("path") or "")))
     for t in names:
         q = t if season else f"{t} {j['year'] or ''}".strip()
         r, err = arr("prowlarr.search", "--query", q, "--indexer", INDEXERS["donor"])
@@ -828,8 +832,8 @@ def next_donor(j):
             if season and not pack_fits(c["title"], names, j["season"]):
                 continue
             s, flags = score("donor", c, None if season else j["year"])
-            if s is not None and "dead" not in flags and "cut" not in flags and c["title"] not in j["tried"] \
-                    and all(c["title"] != x[2]["title"] for x in res):
+            if s is not None and "dead" not in flags and ("cut" in flags) == want_cut and not ABRIDGED.search(c["title"]) \
+                    and c["title"] not in j["tried"] and all(c["title"] != x[2]["title"] for x in res):
                 res.append((s, flags, c))
     if not res:
         if errs:
