@@ -35,6 +35,7 @@ arr-tools radarr.manual-import.scan --folder /srv/media/Transmission/complete/<t
 ```sh
 arr-tools radarr.manual-import --movie 27 --folder <dir> --file <path from the scan> [--file ...]
 arr-tools radarr.rescan --movie 27
+arr-tools radarr.delete-movie --id 27 --title "Exact Radarr Title"  # DELETES the files too; only when the user says so
 arr-tools radarr.add-movie --tmdb <tmdbId> --profile "HD - 720p/1080p" --root /srv/media/Media/Movies/Kids
                                        # monitored, NO search; a wrong profile/root lists the valid ones
 arr-tools radarr.search --movie 27     # Radarr searches its indexers and grabs per profile; poll radarr.command --id
@@ -193,7 +194,7 @@ arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
 
 ## Not available (on purpose)
 
-Deleting (other than dropping queue items), editing indexers / download clients / settings, raw API calls, reading keys.
+Deleting (other than dropping queue items and radarr.delete-movie on the user's word), editing indexers / download clients / settings, raw API calls, reading keys.
 Profile change, release push, editing series (sonarr.remove-series only drops the entry, never files). Transmission changes outside `repack/`. Need another op? Propose it as a PR to
 hosts/mediabox/arr-tools/ for the user's review; don't work around the daemon.
 

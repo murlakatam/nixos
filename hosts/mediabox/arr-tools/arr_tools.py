@@ -387,6 +387,20 @@ def op_radarr_rescan(radarr, args):
     return command_view(radarr.post("command", {"name": "RescanMovie", "movieId": positive_int(args, "movie")}))
 
 
+def op_radarr_delete_movie(radarr, args):
+    """Delete a movie from Radarr AND its files (the user's call). --title must match, as a check."""
+    mid = positive_int(args, "id")
+    mv = radarr.get(f"movie/{mid}")
+    if mv.get("title") != args.get("title"):
+        raise OpError(f"movie {mid} is {mv.get('title')!r}, not {args.get('title')!r}")
+    q = radarr.get("queue", pageSize=500, movieIds=mid)
+    if q.get("totalRecords"):
+        raise OpError(f"movie {mid} has {q['totalRecords']} queue item(s)")
+    radarr.delete(f"movie/{mid}", deleteFiles="true", addImportExclusion="false")
+    log(f"radarr.delete-movie {mid} {mv.get('title')!r} ({mv.get('path')}), files deleted")
+    return {"deleted": mid, "title": mv.get("title"), "path": mv.get("path")}
+
+
 def op_radarr_command(radarr, args):
     return command_view(radarr.get(f"command/{positive_int(args, 'id')}"))
 
@@ -1353,6 +1367,7 @@ OPS = {
     "radarr.manual-import.scan": ("radarr", op_radarr_manual_import_scan),
     "radarr.manual-import": ("radarr", op_radarr_manual_import),
     "radarr.rescan": ("radarr", op_radarr_rescan),
+    "radarr.delete-movie": ("radarr", op_radarr_delete_movie),
     "radarr.command": ("radarr", op_radarr_command),
     "transmission.files": ("transmission", op_transmission_files),
     "plex.scan": ("plex", op_plex_scan),
@@ -1505,6 +1520,9 @@ def main():
     s.add_argument("--file", dest="files", action="append", required=True, help="file path from the scan (repeatable)")
     s = sub.add_parser("radarr.rescan", help="rescan one movie's folder")
     s.add_argument("--movie", type=int, required=True)
+    s = sub.add_parser("radarr.delete-movie", help="delete a movie from Radarr together with its files")
+    s.add_argument("--id", type=int, required=True)
+    s.add_argument("--title", required=True, help="the movie's exact Radarr title, as a check")
     s = sub.add_parser("radarr.command", help="status of a Radarr command (from import/rescan)")
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("transmission.files", help="files of one torrent: progress and wanted flag")
