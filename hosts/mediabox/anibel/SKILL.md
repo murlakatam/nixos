@@ -92,8 +92,10 @@ size estimated from the stream bitrate; for a Google Drive file, resolution and 
 anime under a romaji title on anibel are found (Nige Jouzu no Wakagimi = The Elusive Samurai); those releases
 are named after the TVDB title. Title searches use the local index (any word order, word prefixes; anibel's live search until the first crawl).
 Films: Radarr searches by title (+ year); a dubbed film whose en/be/ru/alt title
-equals it gives one release, `Your.Name.2016.1080p.WEB-DL.AAC.HEVC-anibel`, named after the searched title; a film query without a title (Radarr's indexer test) lists a few recent films. App profile `anibel`: automatic and interactive search,
-no RSS. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
+equals it gives one release, `Your.Name.2016.1080p.WEB-DL.AAC.HEVC-anibel`, named after the searched title. App profile `anibel`: RSS, automatic and interactive search. RSS (and a query without a title) lists
+the newest dubbed episodes/films from the local index, dated when a crawl first saw them (the first crawl: anibel's
+release date of each title's latest dub), so a monitored, missing film or episode is grabbed within the hour or so
+after anibel dubs it. Custom format `Anibel` (+500 in the family profile: below Baravik +1000, above RuTracker) ranks it: monitoring a
 missing episode that anibel has dubbed gets it from anibel. Profiles never upgrade, so existing files stay.
 
 A grab goes to Sonarr's (or Radarr's) download client `anibel` (Usenet Blackhole): it writes the .nzb into

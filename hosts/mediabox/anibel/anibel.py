@@ -1372,7 +1372,37 @@ def nz_by_tvdb(tvdbid, season, ep):
     return out
 
 
+def nz_index_recent(kind, n):
+    """RSS from the local index: releases for the newest dubbed episodes (films: the film) of this kind, dated when
+    the index first saw them (the first crawl's baseline: anibel's release date, where it has one). None without
+    an index or with nothing dated yet (then anibel's updates list, as before)."""
+    titles = index_titles()
+    rows = sorted(((t["seen"][e], t["slug"], e) for t in titles or () if t["kind"] == kind
+                   for e in t["dub"] if t["seen"].get(e)), reverse=True)[:n]
+    if not rows:
+        return None
+
+    def details(slug):
+        try:
+            return nz_title(slug)
+        except (ApiChanged, NotFound) as e:  # gone from anibel since the crawl
+            print(f"rss: {slug}: {e}", file=sys.stderr, flush=True)
+            return None
+    slugs = sorted({s for _, s, _ in rows})
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as ex:
+        info = dict(zip(slugs, ex.map(details, slugs)))
+    out = []
+    for seen, slug, e in rows:
+        i = info[slug]
+        if i and i["kind"] == kind and e in i["dubbed"] and (kind == "series" or isinstance(i["year"], int)):
+            out.append({**nz_release(slug, i, e), "date": seen})
+    return out
+
+
 def nz_recent():
+    rss = nz_index_recent("series", NZ_RSS)
+    if rss is not None:
+        return rss
     reply = gql("query($n:Int!){getUpdatesList(offset:0,limit:$n,type:DUB){docs{slug mediaType contentType num released}}}", n=NZ_RSS)
     if reply.get("errors"):
         raise ApiChanged(f"getUpdatesList: {reply['errors'][0].get('message')}")
@@ -1388,8 +1418,11 @@ def nz_recent():
 
 
 def nz_recent_films(n=5):
-    """A film query without a title: a few dubbed films from the top of anibel's cinema list. Radarr tests an
-    indexer with such a query and refuses one that returns nothing; no RSS for films otherwise."""
+    """A film query without a title: Radarr's RSS, and its indexer test (it refuses an indexer
+    that returns nothing). From the local index; without one, a few dubbed films from the top of anibel's cinema list."""
+    rss = nz_index_recent("film", NZ_RSS)
+    if rss is not None:
+        return rss
     reply = gql("query{getMediaList(offset:0,limit:40,mediaType:cinema){docs{slug contentType episodes{type episode}}}}")
     if reply.get("errors"):
         raise ApiChanged(f"getMediaList: {reply['errors'][0].get('message')}")

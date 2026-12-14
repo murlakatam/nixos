@@ -473,10 +473,11 @@
       downloadClient = {};
       appProfile = {
         Standard = {};
-        # anibel (anibel.nix): automatic + interactive search (a monitored, missing episode is grabbed from anibel
-        # when it has the dub; custom format Anibel ranks it like Baravik). No RSS: its feed is just the latest dubs.
+        # anibel (anibel.nix): RSS, automatic + interactive search (a monitored, missing episode or film is grabbed
+        # from anibel when it has the dub; custom format Anibel ranks it like Baravik). RSS: what anibel-index saw
+        # newly dubbed, newest first.
         anibel = {
-          enableRss = false;
+          enableRss = true;
           enableAutomaticSearch = true;
           enableInteractiveSearch = true;
         };
