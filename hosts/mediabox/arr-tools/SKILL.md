@@ -120,6 +120,8 @@ arr-tools sonarr.episodes.search --series 12 --episode S01E05 [--episode ...]
                                        # "S1E1-12 of 12"), use sonarr.season.search
 arr-tools sonarr.season.search --series 12 --season 1   # one whole season, season packs too; poll sonarr.command --id
 arr-tools sonarr.series.monitor --series 12 --monitored true|false   # series flag only; automatic search needs it true
+arr-tools sonarr.remove-series --series 12 --title "Exact Sonarr Title"  # drop a wrong match from Sonarr; files stay
+                                       # (then library.rename can fix the folder for Plex). Refused with queue items
 arr-tools sonarr.queue
 arr-tools sonarr.queue.remove --id 123 [--id ...]   # same as radarr.queue.remove
 arr-tools sonarr.manual-import.scan --folder "/srv/media/Transmission/complete/tv-sonarr/<torrent dir>"
@@ -192,7 +194,7 @@ arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
 ## Not available (on purpose)
 
 Deleting (other than dropping queue items), editing indexers / download clients / settings, raw API calls, reading keys.
-Profile change, release push, deleting or editing series. Transmission changes outside `repack/`. Need another op? Propose it as a PR to
+Profile change, release push, editing series (sonarr.remove-series only drops the entry, never files). Transmission changes outside `repack/`. Need another op? Propose it as a PR to
 hosts/mediabox/arr-tools/ for the user's review; don't work around the daemon.
 
 ## Rules

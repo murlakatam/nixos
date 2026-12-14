@@ -1069,6 +1069,20 @@ def op_sonarr_series_monitor(sonarr, args):
     return pick(s, "id", "title", "monitored")
 
 
+def op_sonarr_remove_series(sonarr, args):
+    """Drop a series from Sonarr (e.g. a wrong TVDB match). Never deletes files; --title must match, as a check."""
+    sid = positive_int(args, "series")
+    s = sonarr.get(f"series/{sid}")
+    if s.get("title") != args.get("title"):
+        raise OpError(f"series {sid} is {s.get('title')!r}, not {args.get('title')!r}")
+    q = sonarr.get("queue", pageSize=500, seriesIds=sid)
+    if q.get("totalRecords"):
+        raise OpError(f"series {sid} has {q['totalRecords']} queue item(s)")
+    sonarr.delete(f"series/{sid}", deleteFiles="false", addImportListExclusion="false")
+    log(f"sonarr.remove-series {sid} {s.get('title')!r} ({s.get('path')}), files kept")
+    return {"removed": sid, "title": s.get("title"), "path": s.get("path"), "filesKept": True}
+
+
 def op_sonarr_queue(sonarr, args):
     q = sonarr.get("queue", pageSize=500, includeUnknownSeriesItems="true")
     out = []
@@ -1364,6 +1378,7 @@ OPS = {
     "sonarr.episodes.search": ("sonarr", op_sonarr_episodes_search),
     "sonarr.season.search": ("sonarr", op_sonarr_season_search),
     "sonarr.series.monitor": ("sonarr", op_sonarr_series_monitor),
+    "sonarr.remove-series": ("sonarr", op_sonarr_remove_series),
     "sonarr.queue": ("sonarr", op_sonarr_queue),
     "sonarr.manual-import.scan": ("sonarr", op_sonarr_manual_import_scan),
     "sonarr.manual-import": ("sonarr", op_sonarr_manual_import),
@@ -1563,6 +1578,9 @@ def main():
     s = sub.add_parser("sonarr.series.monitor", help="series-level monitored flag (episodes untouched)")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--monitored", required=True, choices=["true", "false"])
+    s = sub.add_parser("sonarr.remove-series", help="drop a series from Sonarr; files stay on disk")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--title", required=True, help="the series' exact Sonarr title, as a check")
     sub.add_parser("sonarr.queue", help="Sonarr download queue")
     s = sub.add_parser("sonarr.manual-import.scan", help="what Sonarr would import from a download folder")
     s.add_argument("--folder", required=True, help="under /srv/media/Transmission/{complete,repack}")
