@@ -1,6 +1,6 @@
 ---
 name: arr-tools
-description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB or Radarr id, queue, queue item removal, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, queue item removal, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan and Fix Match; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
+description: Use Radarr, Sonarr, Transmission, Plex and Prowlarr on mediabox without root or keys, via the `arr-tools` CLI (Radarr movie by TMDB or Radarr id, queue, queue item removal, manual import, rescan, command status; Sonarr series lookup/add, episodes, queue, queue item removal, manual import with episode mapping, rescan, rename; Transmission torrent list and per-torrent files; Plex folder scan and Fix Match; rename unmanaged library files; Prowlarr search and donor torrents in Transmission/repack: add, pick files, unlimit, remove). Use whenever an agent on mediabox needs Radarr, Sonarr, Transmission, Plex or Prowlarr, instead of sudo, curl with an API key or RPC password, transmission-remote, or reading /run/secrets, config.xml or Transmission's settings.json.
 ---
 
 # arr-tools (mediabox)
@@ -153,6 +153,20 @@ arr-tools sonarr.move --id 7 --root "/srv/media/Media/TV Shows/Kids"
   `moved: false` means it's still moving: run `plex.scan` on both later.
 - Refused while the movie/series has a queue item, or if the target folder already exists. Waits for
   any running `library.swap`; a swap planned on the old path will then refuse (probe again).
+
+## Rename files Radarr/Sonarr don't manage
+
+```sh
+arr-tools library.rename --old "/srv/media/Media/TV Shows/Kids/Мама Му і крумкач" \
+  --new "/srv/media/Media/TV Shows/Kids/Mamma Moo and the Crow (2009) {tvdb-99941}"
+```
+
+- File or folder, anywhere under `/srv/media/Media` (Kids <-> Regular, TV Shows <-> Movies too). Never
+  overwrites; missing parent folders are created. Plex-scans the old and new parent folders.
+- Refused for anything inside a Radarr movie / Sonarr series folder (use radarr.move, sonarr.move,
+  sonarr.rename) and for root folders.
+- For Plex: TV as `Show (Year) {tvdb-N}/Season 01/Show - S01E01 - Title.ext` (Specials = `Season 00`),
+  movies as `Title (Year) {tmdb-N}/<file>`; or keep the name and use plex.match (movies).
 
 ## Library swap (repack in place)
 

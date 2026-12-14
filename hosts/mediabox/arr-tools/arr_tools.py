@@ -1285,6 +1285,47 @@ def op_sonarr_move(m, args):
     return arr_move(m, m.sonarr, "series", "seriesId", args)
 
 
+def op_library_rename(m, args):
+    """Rename/move a file or folder that Radarr/Sonarr don't manage, within the library (e.g. to Plex's
+    'Show (Year)/Season 01/Show - S01E01.ext' naming). Never overwrites; parent folders are created."""
+    lib = os.path.realpath(LIBRARY)
+    old = os.path.normpath(under(args.get("old"), (LIBRARY,), "old"))
+    new = os.path.normpath(under(args.get("new"), (LIBRARY,), "new"))
+    if os.path.islink(old) or not os.path.exists(old):
+        raise OpError("old must exist and not be a symlink")
+    parent = os.path.dirname(new)
+    while not os.path.exists(parent):
+        parent = os.path.dirname(parent)
+    if os.path.realpath(old) != old or os.path.realpath(parent) != parent:
+        raise OpError("paths must not go through symlinks")
+    if os.path.lexists(new):
+        raise OpError(f"{new} already exists")
+    if in_root(new, old):
+        raise OpError("new must not be inside old")
+    roots = {os.path.normpath(str(r.get("path", ""))) for arr in (m.radarr, m.sonarr) for r in arr.get("rootfolder") or []}
+    if old in roots or old == lib:
+        raise OpError("old must not be a root folder")
+    managed = [str(x.get("path") or "") for x in m.radarr.get("movie") or []] + \
+              [str(x.get("path") or "") for x in m.sonarr.get("series") or []]
+    for p in (os.path.normpath(x) for x in managed if x):
+        if in_root(old, p) or in_root(p, old) or in_root(new, p):
+            raise OpError(f"{p} is managed by Radarr/Sonarr: use radarr.move / sonarr.move / sonarr.rename")
+    with m.lock:  # not during a library.swap
+        try:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.rename(old, new)
+        except OSError as e:
+            raise OpError(f"rename failed: {e.strerror}")
+    scans = []
+    for p in dict.fromkeys((os.path.dirname(old), os.path.dirname(new))):
+        try:
+            scans.append(op_plex_scan(m.plex, {"path": p}))
+        except OpError as e:
+            scans.append({"path": p, "error": str(e)})
+    log(f"library.rename {old} -> {new}")
+    return {"old": old, "new": new, "plex": scans}
+
+
 # op -> (upstream attribute on the server, handler)
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
@@ -1313,6 +1354,7 @@ OPS = {
     "library.swap": ("library", op_library_swap),
     "radarr.move": ("mover", op_radarr_move),
     "sonarr.move": ("mover", op_sonarr_move),
+    "library.rename": ("mover", op_library_rename),
     "library.purge-replaced": ("library", op_library_purge_replaced),
     "sonarr.series": ("sonarr", op_sonarr_series),
     "sonarr.lookup": ("sonarr", op_sonarr_lookup),
@@ -1490,6 +1532,9 @@ def main():
         s = sub.add_parser(name, help=f"move a {what} to another root folder (files too), then Plex-scan both")
         s.add_argument("--id", type=int, required=True, help=f"{name.split('.')[0].capitalize()} {what} id")
         s.add_argument("--root", required=True, help="one of its root folders, e.g. /srv/media/Media/Movies/Regular")
+    s = sub.add_parser("library.rename", help="rename/move a file or folder Radarr/Sonarr don't manage, then Plex-scan")
+    s.add_argument("--old", required=True, help="under /srv/media/Media")
+    s.add_argument("--new", required=True, help="under /srv/media/Media; must not exist (parents are created)")
     s = sub.add_parser("library.purge-replaced", help="delete repack/.replaced/<date>/ older than 7 days")
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only report")
     s = sub.add_parser("sonarr.series", help="series already in Sonarr")
