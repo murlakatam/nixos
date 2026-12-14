@@ -163,6 +163,22 @@ class Site:
         raise RuntimeError(f"{path}: giving up")
 
 
+MINSK = datetime.timezone(datetime.timedelta(hours=3))  # the forum's times
+RELATIVE_DAY = re.compile(r"(сёння|сегодня|учора|вчера)\s+(\d{1,2}:\d{2}(?::\d{2})?)", re.I)
+
+
+def absolute_lastpost(text, now=None):
+    """'сёння 17:58:01' / 'учора ...' (the forum's recent posts) -> '2026-12-14 17:58:01'; anything else as is."""
+    m = RELATIVE_DAY.fullmatch(text)
+    if not m:
+        return text
+    day = (now or datetime.datetime.now(MINSK)).date()
+    if m.group(1).lower() in ("учора", "вчера"):
+        day -= datetime.timedelta(days=1)
+    hms = m.group(2) + (":00" if m.group(2).count(":") == 1 else "")
+    return f"{day:%Y-%m-%d} {hms:0>8}"
+
+
 def parse_listing(html):
     """[(topic id, title, lastpost)] and the last page number."""
     soup = BeautifulSoup(html, "html.parser")
@@ -172,7 +188,7 @@ def parse_listing(html):
         lp = div.select_one("li.info-lastpost strong a")
         m = a and re.search(r"/topic/(\d+)/", a["href"])
         if m and lp:
-            items.append((int(m.group(1)), a.get_text(" ", strip=True), lp.get_text(strip=True)))
+            items.append((int(m.group(1)), a.get_text(" ", strip=True), absolute_lastpost(lp.get_text(strip=True))))
     pages = [int(n) for n in re.findall(r"/forum/\d+/page/(\d+)/", html)]
     return items, max(pages, default=1)
 
@@ -529,7 +545,10 @@ def torznab_items(db, q, season, cats, limit):
         cat = CAT_TV if kind == "series" or forum == 26 else CAT_MOVIE
         if cats and not any(c // 1000 == cat // 1000 for c in cats):
             continue
-        dt = datetime.datetime.strptime(lastpost, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone(datetime.timedelta(hours=3)))
+        try:
+            dt = datetime.datetime.strptime(absolute_lastpost(lastpost), "%Y-%m-%d %H:%M:%S").replace(tzinfo=MINSK)
+        except ValueError:  # an odd forum date: the item still counts, dated now
+            dt = datetime.datetime.now(MINSK)
         magnet = f"magnet:?xt=urn:btih:{btih}&dn={urllib.parse.quote(name)}" + "".join(
             "&tr=" + urllib.parse.quote(t, safe="") for t in json.loads(trackers or "[]"))
         items.append({"topic": tid, "title": name, "size": size, "cat": cat, "date": dt, "btih": btih, "magnet": magnet})
