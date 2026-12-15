@@ -42,7 +42,7 @@ anibel rm <folder>                                # delete a folder under stagin
 anibel rm .work/<name>                            # drop kept segments you won't resume
 ```
 
-- Staging: `/srv/media/Transmission/repack/anibel/<slug>/` (`<slug> - 01.mkv`, film: `<slug>.mkv`). Same
+- Staging: `/srv/media/Transmission/repack/anibel/<slug>/` (`<slug> - 01.mkv`, film: `<slug>.<year>.WEB-DL-anibel.mkv`, so Radarr can parse it). Same
   filesystem as the library and under repack/, so arr-tools can import it by hardlink.
 - `fetch` only queues a request. The work runs in `anibel-fetch.service` as user `anibel` (it parses
   untrusted media; it has network but no access to homes). Logs: `journalctl -u anibel-fetch`.

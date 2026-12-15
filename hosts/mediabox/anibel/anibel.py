@@ -579,7 +579,8 @@ def mux_args(inputs, audio, subs, video=True):
 
 def episode_name(meta, n):
     if meta["kind"] == "film":
-        return meta["slug"]
+        # Radarr must parse a title, year and source from the name, or its manual import drops the file
+        return f"{meta['slug']}.{meta['year']}.WEB-DL-anibel" if isinstance(meta.get("year"), int) else meta["slug"]
     return f"{meta['slug']} - {int(n):02d}" if n == int(n) else f"{meta['slug']} - {n}"
 
 
