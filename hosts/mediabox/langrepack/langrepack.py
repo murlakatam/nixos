@@ -758,7 +758,7 @@ def cmd_status(a):
     return 0
 
 
-def pick_files(files):
+def pick_files(files, year=None):
     """Audio files when the donor has non-English external audio (dub ones if named), else the biggest video file
     (an English-only .ac3 beside an AVI means the Russian tracks are inside the video)."""
     aud = [f for f in files if f["name"].lower().endswith(AUDIO_EXT)]
@@ -766,7 +766,11 @@ def pick_files(files):
     if any(not re.search(r"\beng", f["name"], re.I) for f in aud):
         dub = [f for f in aud if re.search(r"dub|дубл|\beng", f["name"], re.I)]
         return dub or aud
-    return [max(files, key=lambda f: f["length"])]
+    # a multi-film pack (LOTR trilogy, three avi of ~2.34 GB): the film-sized file named with the job's year, if any is
+    big = max(f["length"] for f in files)
+    ylike = re.compile(rf"(?<!\d){year}(?!\d)")
+    in_year = [f for f in files if year and f["length"] >= big / 2 and ylike.search(os.path.basename(f["name"]))]
+    return [max(in_year or files, key=lambda f: f["length"])]
 
 
 def norm(x):
@@ -938,7 +942,7 @@ def check_download(j, slot="donor"):
             d["map"] = {str(e): n for e, n in m.items()}
             want = [f for f in files if f["name"] in m.values()]
         else:
-            want = pick_files(files)
+            want = pick_files(files, j.get("year"))
         idx = {f["index"] for f in want}
         rest = [f["index"] for f in files if f["index"] not in idx]
         args = ["--wanted", ",".join(map(str, sorted(idx)))] + (["--unwanted", ",".join(map(str, rest))] if rest else [])
@@ -1229,6 +1233,11 @@ def cmd_choose(a):
     # (Pettson: the bel base skips 'Цирк', so base E09 is the pack's 10)
     sd = (load_jobs(["donors/" + j["donor_key"]]) or [None])[0] if j.get("donor_key") else None
     allowed = j["donor"].get("files", []) + [f for f in ((sd or {}).get("donor") or {}).get("files", []) if os.path.exists(f)]
+    if a.file not in allowed and j["donor"].get("torrent"):
+        # another file of the same torrent (a trilogy pack where pick_files took the wrong film), once complete:
+        # never a merge on a partial file
+        r, _ = arr("transmission.files", "--id", str(j["donor"]["torrent"]))
+        allowed += [os.path.join(r["downloadDir"], f["name"]) for f in (r or {}).get("files", []) if f["bytesCompleted"] == f["length"]]
     if a.file not in allowed:
         print("file is not one of the donor's files:\n" + "\n".join(allowed), file=sys.stderr)
         return 2
