@@ -10,6 +10,7 @@
     # herdr TUI: installed shell-wrapped by the herdr-nix home-manager module
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.herdr-app # herdr GUI (bundles herdr-core)
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.ccstatusline # claude code statusline
+    inputs.belloc.packages.${pkgs.stdenv.hostPlatform.system}.default # Belarusian game translations launcher
     #inputs.nix-inspect.packages.${pkgs.system}.default
 
     #  vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.

@@ -68,6 +68,11 @@
       url = "github:murlakatam/steam-pa-belarusku/nix-flake";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # belloc: launcher for Belarusian game translations (fork branch with the Nix flake).
+    belloc = {
+      url = "github:murlakatam/belloc/nix-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     ponytail = {
       url = "github:DietrichGebert/ponytail/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846";
       flake = false;

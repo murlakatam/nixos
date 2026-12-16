@@ -20,6 +20,27 @@
         "type": "github"
       }
     },
+    "belloc": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797427086,
+        "narHash": "sha256-22fWh7kZlpAsDjjxiluWhmevulaoYwsrP5Cgls2EnMU=",
+        "owner": "murlakatam",
+        "repo": "belloc",
+        "rev": "af218cad55252a8912bd22a185a24093e6bdba72",
+        "type": "github"
+      },
+      "original": {
+        "owner": "murlakatam",
+        "ref": "nix-flake",
+        "repo": "belloc",
+        "type": "github"
+      }
+    },
     "bun2nix": {
       "inputs": {
         "flake-parts": [
@@ -330,6 +351,7 @@
     "root": {
       "inputs": {
         "asus-dialpad-driver": "asus-dialpad-driver",
+        "belloc": "belloc",
         "declarr": "declarr",
         "disko": "disko",
         "herdr-nix": "herdr-nix",
