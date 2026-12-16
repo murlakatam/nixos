@@ -1913,6 +1913,25 @@ def cmd_enqueue_series(a):
     return 0
 
 
+def cmd_forget(a):
+    """A job whose library file is gone for good (Avatar: joined files split into one per episode, a mislabelled
+    episode renamed by Sonarr) goes to jobs/retired/, history and all; `enqueue-series` then adds the new files under
+    the same ids. One with work in flight (a donor downloading, a merge, a swap to finish) is refused."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or "/" in a.id:
+        print("no such job", file=sys.stderr)
+        return 2
+    if j["state"] in ("donor_download", "ready", "retag", "merging", "swapped"):
+        print(f"{a.id} is {j['state']}: let it finish, or requeue/drop it first", file=sys.stderr)
+        return 2
+    save(j, None, f"forgotten: {a.why}")
+    d = os.path.join(JOBS, "retired")
+    os.makedirs(d, exist_ok=True)
+    os.replace(job_path(a.id), os.path.join(d, f"{a.id}.{j['updated']}.json"))
+    print(f"{a.id}: retired ({j['state']}) to {d}")
+    return 0
+
+
 def cmd_map(a):
     """Dry run for 5c: which donor file would serve which episode of a season (files from a torrent or a list)."""
     jobs = [j for j in load_jobs() if j.get("series", "").lower().startswith(a.series.lower()) and j.get("season") == a.season]
@@ -2378,6 +2397,10 @@ def main():
     tl.add_argument("id")
     tl.add_argument("langs")
     tl.set_defaults(fn=cmd_track_langs)
+    fg = sub.add_parser("forget", help="retire a job whose library file is gone for good (to jobs/retired/); enqueue-series may reuse its id")
+    fg.add_argument("id")
+    fg.add_argument("why")
+    fg.set_defaults(fn=cmd_forget)
     sa = sub.add_parser("samples", help="(re)make 60 s clips of each Russian dub candidate of a job in review")
     sa.add_argument("id")
     sa.set_defaults(fn=cmd_samples)
@@ -2390,7 +2413,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "season-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "samples", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "season-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "samples", "forget", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         global QUEUE_LOCK
         lock = QUEUE_LOCK = lock_fd(".lock")

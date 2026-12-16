@@ -50,6 +50,7 @@ langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a f
                                   #   --split T:B: the donor jumps at base time T to offset B (e.g. a disc join); verify must pass
 langrepack remerge <id> "why" [--base /srv/media/Transmission/repack/.replaced/...]  # a done job again from its original (kept a week), e.g. after a sync fix; needs the donor on disk
 langrepack remerge <id> "why" --hold     # to review with the original as base instead: then `choose` a donor file (e.g. --torrent N, --base-ref, --ref); if the verdict fails, `requeue ready --force-offset A --split T:B`
+langrepack forget <id> "why"           # a job whose library file is gone for good (split, renamed episode) -> jobs/retired/ with its history; then enqueue-series adds the new files (already bel+rus: retag -> done, no CPU). Refused while a donor/merge/swap is in flight
 langrepack investigating <id> --terminal tN ["what"] | --request ["what"] | --clear ["outcome"]  # card mark; --request: the web button
 langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a question on the card (needs an investigation);
                                   # the page answers, eugene's path unit types the answer into the agent's tab
