@@ -126,6 +126,13 @@ arr-tools sonarr.reassign --series 24 --file "<library episode file>" --episode 
                                        # under the new name first, then the old record dropped; old name kept in
                                        # repack/.replaced/<date>/ for a week. Refuses: target episode has a file,
                                        # file in an active langrepack job. Plex-scanned after.
+arr-tools sonarr.replace --series 24 --old "<library episode file>" \
+    --part /srv/media/Transmission/repack/<dir>/part-001.mkv=S02E12 --part .../part-002.mkv=S02E13
+                                       # prepared parts (e.g. a joined double episode cut with mkvmerge --split,
+                                       # 664 group media, under repack/) take the old file's place, each as its
+                                       # episode(s); old kept in .replaced/<date>/ for a week. Parts must cover
+                                       # every episode old had; refuses an episode holding another file, or an
+                                       # active langrepack job on old. Plex-scanned after.
 arr-tools sonarr.remove-series --series 12 --title "Exact Sonarr Title"  # drop a wrong match from Sonarr; files stay
                                        # (then library.rename can fix the folder for Plex). Refused with queue items
 arr-tools sonarr.queue

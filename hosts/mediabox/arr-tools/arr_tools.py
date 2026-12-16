@@ -1466,6 +1466,104 @@ def op_sonarr_reassign(m, args):
     return {"series": sid, "episodes": spec, "old": {"path": old, "keptAt": backup}, "new": new, "plex": scans}
 
 
+
+def op_sonarr_replace(m, args):
+    """Put prepared parts (files under repack/, e.g. a joined double episode cut by mkvmerge --split)
+    in place of one library episode file: old kept in .replaced/<date>/ (a week), each part imported
+    (ManualImport, copy = hardlink) as its episode(s), then the old record dropped if Sonarr has not
+    already. One season; parts must cover every episode the old file had, and no part may land on an
+    episode that holds another file."""
+    sonarr = m.sonarr
+    sid = positive_int(args, "series")
+    old, ost = real_file(args.get("old"), LIBRARY, "old")
+    spath = os.path.realpath(str(sonarr.get(f"series/{sid}").get("path") or "/"))
+    if not in_root(old, spath) or old == spath:
+        raise OpError(f"old must be inside series {sid}'s folder {spath}")
+    ef = next((f for f in sonarr.get("episodefile", seriesId=sid) or []
+               if os.path.realpath(str(f.get("path") or "/")) == old), None)
+    if not ef:
+        raise OpError(f"old is not an episode file of series {sid} in Sonarr (see sonarr.episodes)")
+    raw = args.get("parts")
+    if not isinstance(raw, list) or not raw:
+        raise OpError("give at least one part: PATH=S02E12")
+    eps = {e["id"]: e for e in sonarr.get("episode", seriesId=sid)}
+    parts, used = [], set()
+    for spec in raw:
+        path, _, ep = str(spec).rpartition("=")
+        if not path:
+            raise OpError(f"part {spec!r}: use PATH=S02E12[E13]")
+        rp, pst = real_file(path, REPACK, "part")
+        if in_root(rp, REPLACED) or in_root(rp, STAGING):
+            raise OpError("a part must not be under .replaced or .arr-staging")
+        if pst.st_dev != ost.st_dev:
+            raise OpError("part is on another filesystem than the library")
+        ids = episode_ids(sonarr, sid, [ep])
+        if used & set(ids):
+            raise OpError(f"{ep}: an episode is given to two parts")
+        used |= set(ids)
+        parts.append((rp, ep.upper(), ids))
+    if len({eps[i].get("seasonNumber") for i in used}) != 1:
+        raise OpError("parts must all be in one season")
+    had = {i for i, e in eps.items() if e.get("episodeFileId") == ef["id"]}
+    lost = had - used
+    if lost:
+        raise OpError("parts leave " + ", ".join(sorted(f"S{eps[i]['seasonNumber']:02d}E{eps[i]['episodeNumber']:02d}" for i in lost))
+                      + " without a file; include it")
+    taken = sorted(f"S{eps[i]['seasonNumber']:02d}E{eps[i]['episodeNumber']:02d}" for i in used
+                   if eps[i].get("episodeFileId") not in (0, None, ef["id"]))
+    if taken:
+        raise OpError(f"{', '.join(taken)} already has another file; that file has to go first")
+    if len({p[0] for p in parts}) != len(parts) or old in {p[0] for p in parts}:
+        raise OpError("parts must be distinct files, not old itself")
+    langrepack_busy(old)
+    with m.lock:  # not during a library.swap
+        stage = os.path.join(STAGING, secrets.token_hex(4))
+        backup = backup_slot(os.path.join(REPLACED, time.strftime("%Y-%m-%d"), os.path.relpath(old, LIBRARY)))
+        try:
+            os.makedirs(stage)
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            staged = []
+            for n, (rp, ep, ids) in enumerate(parts):
+                st = os.path.join(stage, f"{n}-{os.path.basename(rp)}")
+                os.link(rp, st)
+                staged.append(f"{st}={ep}")
+            os.link(old, backup)
+        except OSError as e:
+            raise OpError(f"replace failed, library unchanged: {e.strerror}")
+        cmd = op_sonarr_manual_import(sonarr, {"series": sid, "folder": stage, "files": staged})
+        done = wait_command(sonarr, cmd["id"])
+        now = {e["id"]: e for e in sonarr.get("episode", seriesId=sid)}
+        missing = [i for i in used if now[i].get("episodeFileId") in (0, None, ef["id"])]
+        if done.get("status") != "completed" or missing:
+            if not missing or len(missing) < len(used):  # partly imported: keep the backup, say what landed
+                raise OpError(f"Sonarr import {cmd['id']} {done.get('status')}: only some parts landed; "
+                              f"old kept at {backup}, staged links at {stage}; check sonarr.episodes")
+            os.unlink(backup)
+            raise OpError(f"Sonarr import {cmd['id']} {done.get('status')}: library unchanged; staged links left at {stage}")
+        if any(e.get("episodeFileId") == ef["id"] for e in now.values()):
+            sonarr.delete(f"episodefile/{ef['id']}")
+        for x in staged:
+            try:
+                os.unlink(x.rpartition("=")[0])
+            except OSError:
+                pass
+        try:
+            os.rmdir(stage)
+        except OSError:
+            pass
+    fids = {now[i].get("episodeFileId") for i in used}
+    new = sorted(str(f.get("path")) for f in sonarr.get("episodefile", seriesId=sid) or [] if f.get("id") in fids)
+    scans = []
+    for p in dict.fromkeys(os.path.dirname(x) for x in [old] + new):
+        try:
+            scans.append(op_plex_scan(m.plex, {"path": p}))
+        except OpError as e:
+            scans.append({"path": p, "error": str(e)})
+    log(f"sonarr.replace series {sid}: {old} (ino {ost.st_ino}) -> {len(parts)} part(s) "
+        f"{', '.join(p[1] for p in parts)} as {new}; old kept at {backup}")
+    return {"series": sid, "old": {"path": old, "keptAt": backup}, "new": new, "plex": scans}
+
+
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
     "radarr.lookup": ("radarr", op_radarr_lookup),
@@ -1511,6 +1609,7 @@ OPS = {
     "sonarr.rescan": ("sonarr", op_sonarr_rescan),
     "sonarr.rename": ("sonarr", op_sonarr_rename),
     "sonarr.reassign": ("mover", op_sonarr_reassign),
+    "sonarr.replace": ("mover", op_sonarr_replace),
     "sonarr.command": ("sonarr", op_sonarr_command),
 }
 
@@ -1713,6 +1812,10 @@ def main():
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--file", required=True, help="the library episode file")
     s.add_argument("--episode", dest="episodes", action="append", required=True, help="S02E14 (repeatable, one season)")
+    s = sub.add_parser("sonarr.replace", help="put prepared parts (repack/) in place of one library episode file")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--old", required=True, help="the library episode file to replace")
+    s.add_argument("--part", dest="parts", action="append", required=True, help="PATH=S02E12[E13] (repeatable)")
     s = sub.add_parser("sonarr.remove-series", help="drop a series from Sonarr; files stay on disk")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--title", required=True, help="the series' exact Sonarr title, as a check")
