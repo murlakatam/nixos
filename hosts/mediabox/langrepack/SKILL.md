@@ -32,7 +32,10 @@ langrepack priority <id|prefix> N # explicit priority (higher first); 0 clears i
 langrepack exempt <id> "why"      # exceptions list: never searched or merged (e.g. no Russian dub exists)
 langrepack unexempt <id> ["why"]  # off the exceptions list: back to its state before exempt
 langrepack nudge <id>             # donor_download: the next tick stops+starts+reannounces the donor torrent
-langrepack choose <id> <file> [--tracks 0,1 --langs rus,eng --ref 1]  # a job in review: pick the donor file (and its tracks / sync track) by hand (-> ready)
+langrepack choose <id> <file> [--tracks 0,1 --langs rus,eng --ref 1 --base-ref 1] [--torrent N]  # a job in review: pick the donor file (and its tracks / sync track) by hand (-> ready)
+                                  # --base-ref: the base track to sync on; --torrent: FILE is in another repack torrent
+                                  # (it becomes the job's donor; the old torrent stays, e.g. a season pack other episodes use)
+langrepack track-langs <id> bel,eng  # the library file's untagged audio by position (re-reads its audio); e.g. an untagged eng track that --lang bel made bel
 langrepack bel-donor <id> <file>  # a job without bel: use an `anibel fetch` file (bel dub + original audio for the sync) as donor (-> ready); staging copy kept
 langrepack drop-season <Show.Sxx> <why>  # a wrong season pack (other show, sequel): torrent removed, its episodes in review search again
 langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a fix: next donor (this one's torrent

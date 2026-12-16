@@ -895,6 +895,20 @@ def find_torrent(d):
     return t, None
 
 
+def donor_users(d, me):
+    """Other jobs (episodes, season donors) that still need donor torrent d. One torrent can serve several jobs: the
+    Avatar S01 season pack was also the finale's (film job) donor, and dropping it there would have removed it."""
+    def same(x):
+        if not x:
+            return False
+        return x.get("name") == d.get("name") if x.get("name") and d.get("name") else x.get("torrent") == d.get("torrent")
+    users = []
+    for o in load_jobs() + load_season_donors() + load_season_donors("bases"):
+        if o["id"] != me and o["state"] not in ("done", "abandoned", "exempt") and any(same(o.get(k)) for k in ("donor", "fallback_donor")):
+            users.append(o["id"])
+    return users
+
+
 def drop_donor(j, why, slot="donor"):
     if slot == "bel_base":  # the baravik rip: try the next hit from the weekly re-check
         t, err = find_torrent(j["bel_base"])
@@ -906,6 +920,9 @@ def drop_donor(j, why, slot="donor"):
     if j["donor"].get("anibel"):  # no torrent: the staging copy is anibel's (anibel rm)
         j["donor"] = None
         return save(j, "need_rus", f"{why}; anibel donor dropped, staging copy kept")
+    users = donor_users(j["donor"], j["id"])
+    if users:
+        return save(j, "need_rus", f"{why}; torrent {j['donor'].get('torrent')} kept, {len(users)} other jobs use it ({users[0]})")
     t, err = find_torrent(j["donor"])
     if t:
         _, err = arr("transmission.remove", "--id", str(t["id"]))
@@ -1212,7 +1229,8 @@ def work_one(j):
         if w.returncode > 1:  # 1 = warnings only (e.g. skipped invalid frames); the sync check judges the result
             return save(j, "review", f"rewrap of {os.path.basename(pick[0])} failed (mkvmerge exit {w.returncode})")
     bel = bool(j.get("bel_base"))
-    a = argparse.Namespace(base=base, donor=donor, out=out_dir, name=os.path.basename(out), base_ref=None,
+    a = argparse.Namespace(base=base, donor=donor, out=out_dir, name=os.path.basename(out),
+                           base_ref=(j.get("choice_tracks") or {}).get("base_ref") if j.get("choice") else None,
                            donor_ref=(j.get("choice_tracks") or {}).get("ref") if j.get("choice") else None,
                            donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=30 if "episode" in j else 60, dry_run=False, base_lang=base_lang,
@@ -1271,26 +1289,46 @@ def cmd_choose(a):
     if not j or j["state"] != "review" or not j.get("donor"):
         print("no such job in review with a donor", file=sys.stderr)
         return 2
-    # an episode may take another file of its season pack: the pack's numbering can differ from the library's
-    # (Pettson: the bel base skips 'Цирк', so base E09 is the pack's 10)
-    sd = (load_jobs(["donors/" + j["donor_key"]]) or [None])[0] if j.get("donor_key") else None
-    allowed = j["donor"].get("files", []) + [f for f in ((sd or {}).get("donor") or {}).get("files", []) if os.path.exists(f)]
-    if a.file not in allowed and j["donor"].get("torrent"):
-        # another file of the same torrent (a trilogy pack where pick_files took the wrong film), once complete:
-        # never a merge on a partial file
-        r, _ = arr("transmission.files", "--id", str(j["donor"]["torrent"]))
-        allowed += [os.path.join(r["downloadDir"], f["name"]) for f in (r or {}).get("files", []) if f["bytesCompleted"] == f["length"]]
+    if a.torrent is not None:
+        # a file of another repack torrent (Avatar finale: one joined file in a 1080p pack; its own donor, the S01
+        # season pack, stays for the other episodes); complete files only: never a merge on a partial file
+        r, err = arr("transmission.files", "--id", str(a.torrent))
+        repack = os.path.dirname(OUT_DIR)
+        if err or os.path.commonpath([os.path.realpath(r["downloadDir"]), repack]) != repack:
+            print(f"torrent {a.torrent}: not a repack torrent ({err or r['downloadDir']})", file=sys.stderr)
+            return 2
+        allowed = [os.path.join(r["downloadDir"], f["name"]) for f in r["files"] if f["bytesCompleted"] == f["length"]]
+    else:
+        # an episode may take another file of its season pack: the pack's numbering can differ from the library's
+        # (Pettson: the bel base skips 'Цирк', so base E09 is the pack's 10)
+        sd = (load_jobs(["donors/" + j["donor_key"]]) or [None])[0] if j.get("donor_key") else None
+        allowed = j["donor"].get("files", []) + [f for f in ((sd or {}).get("donor") or {}).get("files", []) if os.path.exists(f)]
+        if a.file not in allowed and j["donor"].get("torrent"):
+            # another file of the same torrent (a trilogy pack where pick_files took the wrong film), once complete:
+            # never a merge on a partial file
+            r, _ = arr("transmission.files", "--id", str(j["donor"]["torrent"]))
+            allowed += [os.path.join(r["downloadDir"], f["name"]) for f in (r or {}).get("files", []) if f["bytesCompleted"] == f["length"]]
     if a.file not in allowed:
-        print("file is not one of the donor's files:\n" + "\n".join(allowed), file=sys.stderr)
+        print("file is not one of the donor's (complete) files:\n" + "\n".join(allowed), file=sys.stderr)
         return 2
     tracks = [int(x) for x in a.tracks.split(",")] if a.tracks else [0]
     langs = a.langs.split(",") if a.langs else ["rus"] * len(tracks)
     if len(langs) != len(tracks):
         print("--langs needs one language per --tracks entry", file=sys.stderr)
         return 2
+    if a.torrent is not None:
+        # this torrent is the job's donor now (cleanup removes it after the swap unless other jobs use it); the old
+        # one is not removed here
+        j["donor"] = {"title": r["name"], "torrent": r["id"], "name": r["name"], "added": int(time.time()),
+                      "selected": [os.path.relpath(a.file, r["downloadDir"])], "downloadDir": r["downloadDir"], "files": [a.file]}
+        j.pop("donor_key", None)
     j["choice"] = a.file
-    j["choice_tracks"] = {"tracks": tracks, "langs": langs, "ref": a.ref}
-    save(j, "ready", f"chosen by hand: {os.path.basename(a.file)} tracks {tracks} {langs}" + (f", sync on track {a.ref}" if a.ref is not None else ""))
+    j["choice_tracks"] = {"tracks": tracks, "langs": langs, "ref": a.ref, "base_ref": a.base_ref}
+    note = f"chosen by hand: {os.path.basename(a.file)} tracks {tracks} {langs}"
+    note += f" from torrent {a.torrent}" if a.torrent is not None else ""
+    note += f", sync on track {a.ref}" if a.ref is not None else ""
+    note += f" vs base track {a.base_ref}" if a.base_ref is not None else ""
+    save(j, "ready", note)
     return 0
 
 
@@ -1784,6 +1822,20 @@ def cmd_alt(a):
     return 0
 
 
+def cmd_track_langs(a):
+    """Languages of the library file's untagged audio tracks, by position (the Avatar finale: --lang bel made its untagged
+    English track bel, so the sync had no eng/eng pair and took the donor's Kazakh). Re-reads the file's audio with them."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] not in ("review", "need_rus", "confirm_lang", "ready"):
+        print("no such job in review, need_rus, confirm_lang or ready", file=sys.stderr)
+        return 2
+    j["track_langs"] = a.langs.split(",")
+    j["audio"] = [s["language"] for s in audio(apply_lang(probe(j["path"]), j.get("lang"), j.get("lang_force", False), j["track_langs"]))]
+    save(j, None, f"track languages {a.langs}: audio now {','.join(j['audio'])}")
+    print(f"{j['id']}: audio {','.join(j['audio'])}")
+    return 0
+
+
 def cmd_recheck_bel(a):
     return recheck_bel()
 
@@ -1875,6 +1927,9 @@ def cleanup():
         donors = [d for d in (j.get("donor"), j.get("fallback_donor")) if d]
         removed, errs = [], []
         for d in donors:
+            if donor_users(d, j["id"]):
+                removed.append(f"{d.get('torrent')} kept (other jobs use it)")
+                continue
             t, err = find_torrent(d)
             if t:
                 _, err = arr("transmission.remove", "--id", str(t["id"]))
@@ -1996,6 +2051,8 @@ def main():
     c.add_argument("--tracks", help="audio tracks of FILE to add, audio-relative, e.g. 0,1 (default 0)")
     c.add_argument("--langs", help="their languages, e.g. rus,eng (default rus); needed for untagged tracks")
     c.add_argument("--ref", type=int, help="donor audio track to sync on (default: the original, else Russian)")
+    c.add_argument("--base-ref", type=int, help="base audio track to sync on (default: the original, else the first)")
+    c.add_argument("--torrent", type=int, help="FILE is in this repack torrent instead (it becomes the job's donor; the old one stays)")
     c.set_defaults(fn=cmd_choose)
     bd = sub.add_parser("bel-donor", help="use an `anibel fetch` file (bel dub + original audio) as a job's donor")
     bd.add_argument("id")
@@ -2069,6 +2126,10 @@ def main():
     al.add_argument("id")
     al.add_argument("title")
     al.set_defaults(fn=cmd_alt)
+    tl = sub.add_parser("track-langs", help="languages of the library file's untagged audio tracks, by position, e.g. bel,eng")
+    tl.add_argument("id")
+    tl.add_argument("langs")
+    tl.set_defaults(fn=cmd_track_langs)
     rb = sub.add_parser("recheck-bel", help="search baravik now for every rus_only film (the timer does it weekly)")
     rb.set_defaults(fn=cmd_recheck_bel)
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
@@ -2078,7 +2139,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         global QUEUE_LOCK
         lock = QUEUE_LOCK = lock_fd(".lock")
