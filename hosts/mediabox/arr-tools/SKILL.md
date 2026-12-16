@@ -121,6 +121,11 @@ arr-tools sonarr.episodes.search --series 12 --episode S01E05 [--episode ...]
                                        # "S1E1-12 of 12"), use sonarr.season.search
 arr-tools sonarr.season.search --series 12 --season 1   # one whole season, season packs too; poll sonarr.command --id
 arr-tools sonarr.series.monitor --series 12 --monitored true|false   # series flag only; automatic search needs it true
+arr-tools sonarr.reassign --series 24 --file "<library episode file>" --episode S02E14 [--episode ...]
+                                       # a mislabelled file becomes other episode(s) of the same season: imported
+                                       # under the new name first, then the old record dropped; old name kept in
+                                       # repack/.replaced/<date>/ for a week. Refuses: target episode has a file,
+                                       # file in an active langrepack job. Plex-scanned after.
 arr-tools sonarr.remove-series --series 12 --title "Exact Sonarr Title"  # drop a wrong match from Sonarr; files stay
                                        # (then library.rename can fix the folder for Plex). Refused with queue items
 arr-tools sonarr.queue

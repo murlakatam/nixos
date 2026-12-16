@@ -1365,6 +1365,107 @@ def op_library_rename(m, args):
 
 
 # op -> (upstream attribute on the server, handler)
+# ---- episode file fixes (Avatar: mislabelled and joined episodes) --------------------------
+
+JOBS = REPACK + "/jobs"  # langrepack's queue; top-level *.json only ("path", "state" are stable, per langrepack)
+JOB_ACTIVE = {"donor_download", "ready", "retag", "merging", "swapped"}
+STAGING = REPACK + "/.arr-staging"
+IMPORT_WAIT = 90  # s; a hardlink ManualImport finishes in seconds
+
+
+def langrepack_busy(path):
+    """Refuse while an active langrepack job holds this library file (its swap would then refuse anyway:
+    it passes --expect-inode/--expect-mtime, so this check only spares a wasted merge)."""
+    try:
+        names = [n for n in os.listdir(JOBS) if n.endswith(".json")]
+    except OSError:
+        return
+    for n in names:
+        try:
+            with open(os.path.join(JOBS, n)) as f:
+                job = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(job, dict) and job.get("state") in JOB_ACTIVE and \
+                os.path.realpath(str(job.get("path") or "/")) == path:
+            raise OpError(f"langrepack job {n[:-5]} is {job['state']} on this file; wait or ask langrepack")
+
+
+def wait_command(arr, cid):
+    deadline = time.time() + IMPORT_WAIT
+    while True:
+        c = arr.get(f"command/{cid}")
+        if c.get("status") in ("completed", "failed", "aborted", "cancelled") or time.time() > deadline:
+            return c
+        time.sleep(1)
+
+
+def op_sonarr_reassign(m, args):
+    """Re-import an existing library episode file as other episode(s) of its series (a mislabelled file).
+    Order: hardlink the file into staging and into .replaced/<date>/ (kept a week), import the staged
+    link as the given episodes, and only then drop the old episode-file record (Sonarr deletes the old
+    name). If the import fails, the library is unchanged."""
+    sonarr = m.sonarr
+    sid = positive_int(args, "series")
+    old, ost = real_file(args.get("file"), LIBRARY, "file")
+    spath = os.path.realpath(str(sonarr.get(f"series/{sid}").get("path") or "/"))
+    if not in_root(old, spath) or old == spath:
+        raise OpError(f"file must be inside series {sid}'s folder {spath}")
+    ef = next((f for f in sonarr.get("episodefile", seriesId=sid) or []
+               if os.path.realpath(str(f.get("path") or "/")) == old), None)
+    if not ef:
+        raise OpError(f"file is not an episode file of series {sid} in Sonarr (see sonarr.episodes)")
+    specs = args.get("episodes")
+    ids = episode_ids(sonarr, sid, specs)
+    eps = {e["id"]: e for e in sonarr.get("episode", seriesId=sid)}
+    seasons = {eps[i].get("seasonNumber") for i in ids}
+    if len(seasons) != 1:
+        raise OpError("episodes must all be in one season")
+    taken = [f"S{eps[i]['seasonNumber']:02d}E{eps[i]['episodeNumber']:02d}" for i in ids
+             if eps[i].get("episodeFileId") not in (0, None, ef["id"])]
+    if taken:
+        raise OpError(f"{', '.join(taken)} already has a file; that file has to go first")
+    if set(ids) == {i for i, e in eps.items() if e.get("episodeFileId") == ef["id"]}:
+        raise OpError("file is already exactly those episodes")
+    langrepack_busy(old)
+    season = seasons.pop()
+    spec = f"S{season:02d}" + "".join(f"E{eps[i]['episodeNumber']:02d}" for i in sorted(ids, key=lambda i: eps[i]["episodeNumber"]))
+    with m.lock:  # not during a library.swap
+        stage = os.path.join(STAGING, secrets.token_hex(4))
+        staged = os.path.join(stage, os.path.basename(old))
+        backup = backup_slot(os.path.join(REPLACED, time.strftime("%Y-%m-%d"), os.path.relpath(old, LIBRARY)))
+        try:
+            os.makedirs(stage)
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            os.link(old, staged)
+            os.link(old, backup)
+        except OSError as e:
+            raise OpError(f"reassign failed, library unchanged: {e.strerror}")
+        cmd = op_sonarr_manual_import(sonarr, {"series": sid, "folder": stage, "files": [f"{staged}={spec}"]})
+        done = wait_command(sonarr, cmd["id"])
+        now = {e["id"]: e for e in sonarr.get("episode", seriesId=sid)}
+        if done.get("status") != "completed" or any(now[i].get("episodeFileId") in (0, None, ef["id"]) for i in ids):
+            os.unlink(backup)  # library unchanged: no backup needed
+            raise OpError(f"Sonarr import {cmd['id']} {done.get('status')}: library unchanged; staged link left at {staged}")
+        if any(e.get("episodeFileId") == ef["id"] for e in now.values()):
+            sonarr.delete(f"episodefile/{ef['id']}")  # the old name; the data lives on under the new one
+        try:
+            os.unlink(staged)
+            os.rmdir(stage)
+        except OSError:
+            pass
+    new = sorted({str(f.get("path")) for f in sonarr.get("episodefile", seriesId=sid) or []
+                  if f.get("id") in {now[i].get("episodeFileId") for i in ids}})
+    scans = []
+    for p in dict.fromkeys(os.path.dirname(x) for x in [old] + new):
+        try:
+            scans.append(op_plex_scan(m.plex, {"path": p}))
+        except OpError as e:
+            scans.append({"path": p, "error": str(e)})
+    log(f"sonarr.reassign series {sid}: {old} (ino {ost.st_ino}) -> {spec} as {new}; old name kept at {backup}")
+    return {"series": sid, "episodes": spec, "old": {"path": old, "keptAt": backup}, "new": new, "plex": scans}
+
+
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
     "radarr.lookup": ("radarr", op_radarr_lookup),
@@ -1409,6 +1510,7 @@ OPS = {
     "sonarr.manual-import": ("sonarr", op_sonarr_manual_import),
     "sonarr.rescan": ("sonarr", op_sonarr_rescan),
     "sonarr.rename": ("sonarr", op_sonarr_rename),
+    "sonarr.reassign": ("mover", op_sonarr_reassign),
     "sonarr.command": ("sonarr", op_sonarr_command),
 }
 
@@ -1607,6 +1709,10 @@ def main():
     s = sub.add_parser("sonarr.series.monitor", help="series-level monitored flag (episodes untouched)")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--monitored", required=True, choices=["true", "false"])
+    s = sub.add_parser("sonarr.reassign", help="re-import a library episode file as other episode(s) (mislabel fix)")
+    s.add_argument("--series", type=int, required=True)
+    s.add_argument("--file", required=True, help="the library episode file")
+    s.add_argument("--episode", dest="episodes", action="append", required=True, help="S02E14 (repeatable, one season)")
     s = sub.add_parser("sonarr.remove-series", help="drop a series from Sonarr; files stay on disk")
     s.add_argument("--series", type=int, required=True)
     s.add_argument("--title", required=True, help="the series' exact Sonarr title, as a check")
