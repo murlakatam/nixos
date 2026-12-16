@@ -14,6 +14,7 @@ import secrets
 import socketserver
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
@@ -24,7 +25,13 @@ ALLOWED = os.environ.get("LANGREPACK_WEB_ALLOWED", "/run/langrepack-web/allowed"
 SOCKET = os.environ.get("LANGREPACK_WEB_SOCKET", "/run/langrepack-web/web.sock")
 CLI = os.environ.get("LANGREPACK_BIN", "langrepack")
 TOKEN = secrets.token_urlsafe(32)  # CSRF token, per process (a restart just needs a page reload)
-FLASH = []  # one owner: the result of the last action, shown once on the next page
+FLASH = []  # one owner: results of actions (a click's, or a queued one's when it ends), shown once on the next page
+# Actions that met a busy queue (exit 75: a merge holds the lock for minutes) wait here, by the id they were posted
+# for, and a thread retries them every RETRY s for up to 40 tries (20 min); the card shows them as queued. A restart
+# forgets them: the card then no longer shows "queued".
+PENDING = {}
+LOCK = threading.Lock()
+RETRY = float(os.environ.get("LANGREPACK_WEB_RETRY", "30"))  # tests make it short
 
 ORDERED = ("need_rus", "donor_download", "ready", "retag")  # states the queue order matters for
 EXEMPTABLE = ("need_rus", "review", "confirm_lang", "rus_only")  # langrepack exempt allows more; keep it to these
@@ -161,6 +168,8 @@ def card(j, now, ep=False):
         prio += f'<span class="pill act">investigating · {e(str(j["investigation"].get("terminal") or ""))}</span>'
     elif j.get("investigate_request"):
         prio += '<span class="pill wait">investigation requested</span>'
+    if j["id"] in PENDING:
+        prio += f'<span class="pill wait">queued: {e(PENDING[j["id"]]["a"])} (queue busy, retrying)</span>'
     rows = [f'<div class="top"><span class="pill {tone}">{e(label(j["state"]))}</span>{prio}'
             f'<h2>{e(title)}</h2></div>']
     m = re.match(r"(\d+(?:\.\d+)?)%", str(d.get("progress") or ""))
@@ -217,6 +226,9 @@ def season_card(eps, jobs, now):
     prio = max(j.get("priority", 0) for j in eps)
     if prio:
         pills += f'<span class="prio">#{prio}</span>'
+    queued = [PENDING[j["id"]]["a"] for j in eps if j["id"] in PENDING]
+    if queued:
+        pills += f'<span class="pill wait">queued: {e(", ".join(queued))} (queue busy, retrying)</span>'
     busy = sum(1 for j in eps if j.get("investigation") or j.get("investigate_request"))
     if busy:
         pills += f'<span class="pill act">{busy} investigating</span>'
@@ -492,7 +504,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.identity_ok():
             return self.send(403, "forbidden\n", "text/plain; charset=utf-8")
-        flash = FLASH.pop() if FLASH and self.command == "GET" else None
+        with LOCK:
+            msgs, FLASH[:] = FLASH[:], []
+        flash = (all(ok for ok, _ in msgs), "\n\n".join(t for _, t in msgs)) if msgs else None
         try:
             body = page(load_jobs(), time.time(), flash, tab_in(self.path))
         except Exception as e:  # show the error type, never a page half-rendered
@@ -520,56 +534,38 @@ class Handler(BaseHTTPRequestHandler):
         f = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
         if not hmac.compare_digest(f.get("t", ""), TOKEN):
             audit("refused", f.get("id", "-"), "bad token")
-            FLASH[:] = [(False, "The page was stale (server restarted): it is reloaded now, press again.")]
+            flash(False, "The page was stale (server restarted): it is reloaded now, press again.")
             return self.back()
         a, jid, why = f.get("a", ""), f.get("id", ""), " ".join(f.get("why", "").split())[:500]
         jobs = load_jobs()
         job = next((j for j in jobs if j["id"] == jid), None)
         if a in GROUP:
-            return self.group_post(a, job, jobs, why)
-        argv = season_command(a, jid, jobs) if a in ("snext", "sup", "sdown") else command(a, job, why) if job else None
-        if not argv:
-            audit(a, jid, "refused: not allowed in this state")
-            FLASH[:] = [(False, f"{a}: not possible for this job any more (page was out of date?)")]
-            return self.back()
-        try:
-            r = subprocess.run([CLI] + argv, capture_output=True, text=True, timeout=60)
-            rc, out = r.returncode, (r.stdout + r.stderr).strip()
-        except subprocess.TimeoutExpired:
-            rc, out = -1, "timed out"
-        audit(a, jid, f"rc={rc}")
-        if rc == 75:
-            out = "The queue is busy (the timer is running, a merge can take a few minutes): try again shortly."
-        title = (job or {}).get("title") or jid
-        if rc == 0:
-            FLASH[:] = [(True, f"{title}: {DONE.get(a, a + ' done')}")]
+            cmds = group_commands(a, job, jobs, why) if job else []
         else:
-            FLASH[:] = [(False, f"{title}: {a} failed" + (f"\n{out[-600:]}" if out else ""))]
-        self.back()
-
-    def group_post(self, a, job, jobs, why):
-        """Season/series exempt: one CLI call per episode; stops at the first failure (busy queue: press again)."""
-        cmds = group_commands(a, job, jobs, why) if job else []
-        if not cmds:
-            audit(a, (job or {}).get("id", "-"), "refused: nothing to do")
-            FLASH[:] = [(False, f"{a}: no episode to change (page was out of date?)")]
+            argv = season_command(a, jid, jobs) if a in ("snext", "sup", "sdown") else command(a, job, why) if job else None
+            cmds = [argv] if argv else []
+        if jid in PENDING:
+            audit(a, jid, "refused: an earlier action is queued")
+            flash(False, f"{a}: an earlier action on this card ({PENDING[jid]['a']}) is still queued; it runs by itself")
             return self.back()
-        done, out, rc = 0, "", 0
-        for argv in cmds:
-            try:
-                r = subprocess.run([CLI] + argv, capture_output=True, text=True, timeout=60)
-                rc, out = r.returncode, (r.stdout + r.stderr).strip()
-            except subprocess.TimeoutExpired:
-                rc, out = -1, "timed out"
-            if rc:
-                break
-            done += 1
-        audit(a, job["id"], f"rc={rc} {done}/{len(cmds)}")
-        what = f"{job.get('series')} · " + ("whole series" if a[0] == "r" else f"Season {job['season']}")
-        msg = f"{what}: {done} of {len(cmds)} episodes {DONE[a[1:]]}"
+        if not cmds:
+            audit(a, jid, "refused: not allowed in this state")
+            flash(False, f"{a}: not possible here any more (page was out of date?)")
+            return self.back()
+        name = (job or {}).get("title") or jid
+        if a in GROUP:
+            name = f"{job.get('series')} · " + ("whole series" if a[0] == "r" else f"Season {job['season']}")
+        p = {"a": a, "name": name, "cmds": cmds, "done": 0, "group": a in GROUP, "tries": 1}
+        rc, out = attempt(p)
+        audit(a, jid, f"rc={rc}" + (f" {p['done']}/{p['done'] + len(p['cmds'])}" if p["group"] else ""))
         if rc == 75:
-            out = "The queue is busy (the timer is running): press again shortly for the rest."
-        FLASH[:] = [(not rc, msg + (f"\n{out[-600:]}" if rc and out else ""))]
+            with LOCK:
+                PENDING[jid] = p
+            flash(False, f"{progress(p)}NOT done yet: the queue is busy (a merge can hold it for minutes). It is queued: "
+                  f"retried every {RETRY:.0f} s for up to {TRIES * RETRY / 60:.0f} min, the card shows 'queued', "
+                  "and the result appears here.")
+        else:
+            flash(*outcome(p, rc, out))
         self.back()
 
     def back(self):
@@ -585,6 +581,66 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write((fmt % args) + "\n")
 
 
+def flash(ok, text):
+    with LOCK:
+        FLASH.append((ok, text))
+
+
+def run(argv):
+    try:
+        r = subprocess.run([CLI] + argv, capture_output=True, text=True, timeout=60)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return -1, "timed out"
+
+
+def attempt(p):
+    """Run p's remaining CLI calls in order (a season: one per episode); stop at the first failure."""
+    rc, out = 0, ""
+    while p["cmds"]:
+        rc, out = run(p["cmds"][0])
+        if rc:
+            break
+        p["cmds"].pop(0)
+        p["done"] += 1
+    return rc, out
+
+
+def progress(p):
+    total = p["done"] + len(p["cmds"])
+    return f"{p['name']}: " + (f"{p['done']} of {total} episodes done; " if p["group"] and p["done"] else "")
+
+
+def outcome(p, rc, out):
+    """(ok, message) for an action that ended (rc 75 here: it stayed busy until the retries ran out)."""
+    total = p["done"] + len(p["cmds"])
+    did = DONE.get(p["a"][1:] if p["group"] else p["a"], p["a"] + " done")
+    if rc == 0:
+        return True, f"{p['name']}: " + (f"{total} episodes {did}" if p["group"] else did)
+    if rc == 75:
+        return False, (f"{progress(p)}{p['a']} gave up: the queue stayed busy for {p['tries'] * RETRY / 60:.0f} min."
+                       " Nothing more was changed: press again.")
+    return False, f"{progress(p)}{p['a']} failed" + (f"\n{out[-600:]}" if out else "")
+
+
+def retry_loop():
+    """Retries the queued actions every RETRY s; an action ends at success, another error, or after TRIES tries."""
+    while True:
+        time.sleep(RETRY)
+        with LOCK:
+            todo = list(PENDING.items())
+        for jid, p in todo:
+            p["tries"] += 1
+            rc, out = attempt(p)
+            if rc == 75 and p["tries"] < TRIES:
+                continue
+            with LOCK:
+                PENDING.pop(jid, None)
+            audit(p["a"], jid, f"retried {p['tries']}x rc={rc}")
+            flash(*outcome(p, rc, out))
+
+
+TRIES = 40  # x RETRY (30 s) = 20 min
 GROUP = ("sexempt", "rexempt", "sunexempt", "runexempt")  # season/series buttons: one CLI call per episode
 DONE = {  # what a button did, for the message after it
     "next": "now first in the queue",
@@ -625,6 +681,7 @@ def main():
     srv = Server(SOCKET, Handler)
     os.umask(old)
     print(f"langrepack-web on {SOCKET}", file=sys.stderr)
+    threading.Thread(target=retry_loop, daemon=True).start()
     srv.serve_forever()
 
 
