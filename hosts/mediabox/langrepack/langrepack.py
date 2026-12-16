@@ -278,9 +278,10 @@ def decide(bp, dp, bref, dref, win, loose=False):
     if abs(ratio - 1) <= 0.005:
         speeds = [1.0]
     elif abs(ratio - 1 / PAL) <= 0.01:
-        speeds = [PAL]          # donor is PAL: slow it down
+        # donor is PAL: slow it down; or not: a ~48 s recap in the base gives the same ratio (Avatar S01 HDTV vs BDRip)
+        speeds = [PAL, 1.0]
     elif abs(ratio - PAL) <= 0.01:
-        speeds = [1 / PAL]      # base is PAL: speed the donor up
+        speeds = [1 / PAL, 1.0]  # base is PAL: speed the donor up (or extra content, as above)
     else:
         speeds = [1.0, PAL, 1 / PAL]  # runtimes say nothing; let the correlation tell (or fail)
     tried = []
