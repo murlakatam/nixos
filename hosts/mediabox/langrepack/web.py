@@ -17,10 +17,11 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 JOBS = os.environ.get("LANGREPACK_JOBS", "/srv/media/Transmission/repack/jobs")
 LOGS = os.environ.get("LANGREPACK_LOGS", "/srv/media/Transmission/repack/logs")
+OUT = os.environ.get("LANGREPACK_OUT", "/srv/media/Transmission/repack/out")  # dub clips: out/<id>/samples/<n>.mp3
 ALLOWED = os.environ.get("LANGREPACK_WEB_ALLOWED", "/run/langrepack-web/allowed")
 SOCKET = os.environ.get("LANGREPACK_WEB_SOCKET", "/run/langrepack-web/web.sock")
 CLI = os.environ.get("LANGREPACK_BIN", "langrepack")
@@ -187,6 +188,11 @@ def card(j, now, ep=False):
             rows.append(f'<p class="sub">answered: {e(q["answer"]["text"])} (passing it to the agent)</p>')
     rows.append(f'<p class="note">{e(h.get("note") or "")}</p>'
                 f'<p class="when">{e(ago(h.get("t") or j.get("updated") or now, now))}</p>')
+    if j["state"] == "review" and j.get("candidates"):
+        rows.append(f'<p class="acts"><a class=btn href="/langrepack/dubs?id={quote(j["id"], safe="")}&tab=todo">'
+                    f'Pick the Russian dub by ear ({len(j["candidates"])}) →</a></p>')
+    elif j["state"] == "review" and j.get("samples_wanted"):
+        rows.append('<p class="sub">dub clips requested: they appear here after the next timer run (within 15 min)</p>')
     rows.append(actions(j, ep))
     return '<article class="card">' + "".join(rows) + "</article>"
 
@@ -337,6 +343,8 @@ def actions(j, ep=False):
         btn.append('<button name=a value=nudge>Nudge donor</button>')
     if j["state"] == "exempt":
         btn.append('<button name=a value=unexempt>Unexempt</button>')
+    if may_sample(j):
+        btn.append('<button name=a value=samples>Make dub clips to listen to</button>')
     out = f'<form method=post class=acts>{hidden}{"".join(btn)}</form>' if btn else ""
     if j["state"] in EXEMPTABLE:  # behind a disclosure: a reason to type is the confirmation
         out += (f'<details class=ex><summary>Exempt…</summary><form method=post class=acts>{hidden}'
@@ -355,6 +363,51 @@ def actions(j, ep=False):
                 '<input name=why maxlength=200 placeholder="what to look at (optional)">'
                 '<button name=a value=investigate>Start an agent</button></form></details>')
     return out
+
+
+def may_sample(j):
+    """A review job whose donor has several Russian files or tracks and no clips yet (`langrepack samples` checks it)."""
+    note = ((j.get("history") or [{}])[-1].get("note") or "")
+    unclear = "none clearly the dub" in note or "none titled as the dub" in note
+    return j["state"] == "review" and not j.get("candidates") and not j.get("samples_wanted") and unclear
+
+
+def clip_of(j, n):
+    """Candidate n's clip, only if it is a file inside out/<id>/samples/ (the job file names it)."""
+    cs = j.get("candidates") or []
+    if j["state"] != "review" or not 0 <= n < len(cs) or not cs[n].get("clip"):
+        return None
+    d = os.path.realpath(os.path.join(OUT, j["id"], "samples"))
+    f = os.path.realpath(cs[n]["clip"])
+    return f if os.path.dirname(f) == d and os.path.isfile(f) else None
+
+
+def dubs_page(j):
+    """The dub candidates of one review job: a player and a "Use this" button each. Its own page: the queue page
+    reloads every 30 s, which would stop a clip mid-way."""
+    e = html.escape
+    hidden = f'<input type=hidden name=t value="{TOKEN}"><input type=hidden name=id value="{e(j["id"])}">'
+    at = j.get("sample_at")
+    title = f"{j.get('title') or j['id']}" + (f" ({j['year']})" if j.get("year") else "")
+    if j.get("episode") is not None:
+        title = f"{j.get('series') or title} S{j['season']:02}E{j['episode']:02}"
+    rows = []
+    for n, c in enumerate(j.get("candidates") or []):
+        src = f"/langrepack/sample?id={quote(j['id'], safe='')}&n={n}"
+        player = (f'<audio controls preload=none src="{e(src)}"></audio>' if clip_of(j, n)
+                  else '<p class="sub">no clip (it could not be cut)</p>')
+        rows.append(f'<article class="card"><h2>{n + 1}. {e(c.get("label") or os.path.basename(c["file"]))}</h2>'
+                    f'<p class="sub">{e(os.path.basename(c["file"]))}</p>{player}'
+                    f'<form method=post class=acts>{hidden}<input type=hidden name=a value=pick>'
+                    f'<button name=why value={n}>Use this one</button></form></article>')
+    when = f"{int(at // 60)}:{int(at % 60):02}" if isinstance(at, (int, float)) else "the same moment"
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'><title>langrepack · dubs</title>"
+            f"<style>{CSS}</style></head><body><main><header><h1>Pick the dub</h1>"
+            '<a class=stamp href="/langrepack?tab=todo">← back</a></header>'
+            f'<p class="intro">{e(title)}: the donor has several Russian audio tracks and none is clearly the dub. '
+            f"Each clip is the same minute of the film (from {when}). Listen, then pick one: it merges at the next "
+            f"timer run in the window.</p>{''.join(rows)}</main></body></html>")
 
 
 def investigable(j):
@@ -389,6 +442,12 @@ def command(a, job, why):
         return ["priority", "--", job["id"], str(p + 1)]
     if a == "down" and st in ORDERED and p > 0:
         return ["priority", "--", job["id"], str(p - 1)]
+    cs = job.get("candidates") or []
+    if a == "pick" and st == "review" and why.isdigit() and int(why) < len(cs):
+        c = cs[int(why)]  # options before `--`: after it argparse takes everything as a positional
+        return ["choose"] + [str(x) for x in c.get("args") or []] + ["--", job["id"], c["file"]]
+    if a == "samples" and may_sample(job):
+        return ["samples", "--", job["id"]]
     if a == "nudge" and st == "donor_download":
         return ["nudge", "--", job["id"]]
     if a == "exempt" and st in EXEMPTABLE and why:
@@ -420,6 +479,8 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .q{margin:8px 0 0;font-weight:600;color:var(--warn)}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0}
 .acts button{font:inherit;font-size:14px;min-height:40px;min-width:44px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.btn{display:inline-block;font-size:14px;padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--act);text-decoration:none}
+audio{width:100%;margin:10px 0 0}
 .acts input{font:inherit;font-size:14px;flex:1 1 200px;min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .card .card{margin:8px 0 0;padding:10px 12px;border-radius:10px}
 .tabs{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
@@ -489,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+                         "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; form-action 'self'; frame-ancestors 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         # same-origin, not no-referrer: with no-referrer browsers send "Origin: null" on the forms' POSTs, which same_origin refuses
         self.send_header("Referrer-Policy", "same-origin")
@@ -504,6 +565,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.identity_ok():
             return self.send(403, "forbidden\n", "text/plain; charset=utf-8")
+        u = urlsplit(self.path)
+        if u.path in ("/dubs", "/sample"):
+            return self.dubs(u)
         with LOCK:
             msgs, FLASH[:] = FLASH[:], []
         flash = (all(ok for ok, _ in msgs), "\n\n".join(t for _, t in msgs)) if msgs else None
@@ -514,6 +578,52 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, body)
 
     do_HEAD = do_GET
+
+    def dubs(self, u):
+        """/dubs?id=: the dub candidates page; /sample?id=&n=: one clip (Range requests: Safari plays only with them)."""
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        j = next((j for j in load_jobs() if j["id"] == q.get("id")), None)
+        if u.path == "/dubs":
+            if not j or j["state"] != "review" or not j.get("candidates"):
+                return self.send(404, "no dubs to pick for this job (any more)\n", "text/plain; charset=utf-8")
+            return self.send(200, dubs_page(j))
+        f = clip_of(j, int(q["n"])) if j and q.get("n", "").isdigit() else None
+        if not f:
+            return self.send(404, "no such clip\n", "text/plain; charset=utf-8")
+        size = os.path.getsize(f)
+        start, end, code = 0, size - 1, 200
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start, end = int(m.group(1)), min(int(m.group(2) or end), end)
+            else:
+                start = max(0, size - int(m.group(2)))
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "private, max-age=600")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(f, "rb") as fh:
+            fh.seek(start)
+            left = end - start + 1
+            while left > 0:
+                b = fh.read(min(65536, left))
+                if not b:
+                    break
+                self.wfile.write(b)
+                left -= len(b)
 
     def same_origin(self):
         """The Origin must be this page's host (serve forwards Host); Sec-Fetch-Site, if sent, must agree."""
@@ -652,6 +762,8 @@ DONE = {  # what a button did, for the message after it
     "nudge": "the stuck download gets restarted at the next timer run (within 15 min)",
     "exempt": "put on the exceptions list",
     "unexempt": "taken off the exceptions list",
+    "pick": "dub chosen: it merges at the next timer run in the window (09:00-20:00)",
+    "samples": "dub clips requested: a link to listen appears on the card after the next timer run (within 15 min)",
     "answer": "answer sent; it reaches the agent's tab in a few seconds",
     "investigate": ("investigation requested. An agent starts within a minute in a tab of Herdr's 'investigations'"
                     " space; this card then shows 'investigating · tN'. It may ask you a question here."),
