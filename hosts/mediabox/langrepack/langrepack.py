@@ -8,6 +8,7 @@ Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates 
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -1077,6 +1078,34 @@ def cmd_step(a):
 # --- work (slice 4b): CPU steps for ready/retag jobs, then library.swap and a Plex scan. Run in the window.
 OUT_DIR = os.environ.get("LANGREPACK_OUT", "/srv/media/Transmission/repack/out")
 MAX_CRASHES = 2
+QUEUE_LOCK = None  # fd of jobs/.lock while this run holds it (main); merge_unlocked lets go of it during a merge
+
+
+def lock_fd(name):
+    os.makedirs(JOBS, exist_ok=True)
+    return os.open(os.path.join(JOBS, name), os.O_RDONLY | os.O_CREAT, 0o664)
+
+
+def take_merge_lock():
+    """jobs/.merge.lock, held by the one run that merges (tick or `work`) until it exits: while it is held, a job in
+    'merging' is live, not a crash. Never waited for: its holder may be waiting for the queue lock this run holds."""
+    try:
+        fcntl.flock(lock_fd(".merge.lock"), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def merge_unlocked(a):
+    """The merge itself without the queue lock: a UHD remux takes 10+ min, and CLI and web actions failed with 75 all
+    along (Two Towers, 2026-12-16). The job is saved as 'merging' first, and nothing picks or changes a merging job."""
+    if QUEUE_LOCK is not None:
+        fcntl.flock(QUEUE_LOCK, fcntl.LOCK_UN)
+    try:
+        return cmd_merge(a)
+    finally:
+        if QUEUE_LOCK is not None:
+            fcntl.flock(QUEUE_LOCK, fcntl.LOCK_EX)
 
 
 def needs_retag(p):
@@ -1186,7 +1215,11 @@ def work_one(j):
                            base_track_langs=None if bel else j.get("track_langs"), loose=j.get("loose", False), force=j.get("force"))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
-    rc = cmd_merge(a)
+    rc = merge_unlocked(a)
+    # the job file may have changed meanwhile (priority, investigation, question, alt): carry on from it
+    (fresh,) = load_jobs([j["id"]])
+    j.clear()
+    j.update(fresh)
     if donor != pick[0]:
         os.remove(donor)
     j["merges"] = j.get("merges", []) + [{"donor": pick[0], "exit": rc, "t": int(time.time())}]
@@ -1213,7 +1246,11 @@ def grp_name(gid):
 
 
 def cmd_work(a):
+    if not take_merge_lock():
+        print("another langrepack run is merging; try again later", file=sys.stderr)
+        return 75
     for j in load_jobs(a.ids):
+        j = (load_jobs([j["id"]]) or [j])[0]  # a merge before this one ran without the queue lock
         if j["state"] in ("ready", "retag"):
             log_job = j["id"]
             try:
@@ -1463,6 +1500,9 @@ def cmd_drop_season(a):
     sd = next((x for x in load_season_donors() if x["id"] == f"donors/{a.key}"), None)
     if not sd or not sd.get("donor") or sd["state"] not in ("ready", "review", "donor_download"):
         print(f"no season donor donors/{a.key} with a pack", file=sys.stderr)
+        return 2
+    if any(j.get("donor_key") == a.key and j["state"] == "merging" for j in load_jobs()):
+        print("an episode is merging from this pack (without the queue lock): let it finish first", file=sys.stderr)
         return 2
     t, err = find_torrent(sd["donor"])
     if t and not err:
@@ -1851,8 +1891,10 @@ def cleanup():
             f.write(today)
 
 
-def resume_orphans():
+def resume_orphans(merger):
     for j in load_jobs():
+        if j["state"] == "merging" and not merger:
+            continue  # another run holds the merge lock: its merge is live
         if j["state"] == "merging":
             out = j.get("out")
             if out and os.path.exists(out) and os.stat(out).st_nlink == 1:
@@ -1867,13 +1909,16 @@ TICK_BUDGET = 10 * 60  # seconds of CPU work a tick may start new units in
 
 
 def cmd_tick(a):
-    resume_orphans()
+    merger = take_merge_lock()
+    resume_orphans(merger)
     step_jobs(None)
     cleanup()
+    if not merger:
+        print("another langrepack run (work) is merging: no merges this tick")
     # work through ready units until the budget is spent (a 26-episode season would take 6.5 h at one per tick);
     # a unit already started always finishes, and each unit is tried at most once per tick
     start, tried = time.time(), set()
-    while in_window(a.window) and time.time() - start < TICK_BUDGET:
+    while merger and in_window(a.window) and time.time() - start < TICK_BUDGET:
         j = next((j for j in ordered(load_jobs()) if j["state"] in ("ready", "retag") and j["id"] not in tried), None)
         if not j:
             break
@@ -2024,9 +2069,8 @@ def main():
     a = ap.parse_args()
     if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
-        import fcntl
-        os.makedirs(JOBS, exist_ok=True)
-        lock = os.open(os.path.join(JOBS, ".lock"), os.O_RDONLY | os.O_CREAT, 0o664)
+        global QUEUE_LOCK
+        lock = QUEUE_LOCK = lock_fd(".lock")
         try:
             # the weekly re-check waits for a running tick; everything else gives way at once
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if a.cmd == "recheck-bel" else fcntl.LOCK_NB))

@@ -11,7 +11,7 @@ The queue is one JSON file per library file in `/srv/media/Transmission/repack/j
 
 - **Change the queue only through the CLI.** Every writer takes the flock on `jobs/.lock`; never edit,
   move or delete job JSON by hand (the timer would overwrite or lose it). Job files are read-only to you.
-- **Exit 75** = the queue is busy (the timer is in a tick, usually seconds, a few minutes during a merge).
+- **Exit 75** = the queue is busy (the timer is in a tick: usually seconds; a donor search or a library swap can take a minute or two). A merge runs without the queue lock (job state `merging`, which no command changes); priority, investigating, ask and alt work during it.
   Wait and retry; don't break the lock.
 - You run as eugene, which owns `jobs/`, so the CLI works without sudo or group media.
 - Never run `langrepack work` or `tick` yourself during quiet hours (~21:00 to morning): they use CPU.
