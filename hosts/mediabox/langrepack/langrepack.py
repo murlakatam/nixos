@@ -727,6 +727,10 @@ def classify(p):
 
 def cmd_enqueue(a):
     path = os.path.realpath(a.file)
+    if parse_episode(path)[0] is not None:
+        # an episode as a film job searches film donors and takes the biggest file of a season pack (Avatar S03E18-E21)
+        print("an episode file: use enqueue-series on the show's folder (it adds only episodes without a job)", file=sys.stderr)
+        return 2
     title, year = guess_title(path)
     title, year = a.title or title, a.year or year
     if not title:
@@ -1529,6 +1533,8 @@ def cmd_drop_season(a):
 # --- series (slice 5b): one job per episode; season-pack donors come in 5c, so episode jobs wait in need_rus.
 
 VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
+# Sonarr's multi-episode names: S03E18-E21, S01E01E02
+MULTI_EP = re.compile(r"[Ss]\d{1,2}[Ee]\d{1,3}(?:-?[Ee]\d{1,3})+")
 NOISE = re.compile(r"\[[^\]]*\]|\((?:19|20)\d\d\)|\b(?:19|20)\d\d\b|\b\d{3,4}[pi]\b|\b[xh]\.?26[45]\b|\bHEVC\b|"
                    r"\b(?:AAC|AC3|DTS|DDP?)\d?(?:\.\d)?\b|\b\d\.\d\b|\b(?:10|8)bit\b", re.I)
 
@@ -1591,6 +1597,10 @@ def cmd_enqueue_series(a):
                 continue
             s_, e = parse_episode(f)
             s_ = s_ or folder_season(path) or 1
+            if MULTI_EP.search(f):
+                # one file, several episodes: no single episode of a donor pack syncs with it
+                skipped.append(f"{os.path.relpath(path, root)}: multi-episode file, not supported")
+                continue
             if e is None:
                 skipped.append(f"{os.path.relpath(path, root)}: no episode number")
             elif (s_, e) in eps:

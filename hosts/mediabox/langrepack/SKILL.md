@@ -22,7 +22,7 @@ The queue is one JSON file per library file in `/srv/media/Transmission/repack/j
 ```sh
 langrepack status                 # one line per job: state, id, donor torrent + progress, last note
 langrepack status --json          # everything (history, donor, priority, ...); pipe through jq
-langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y --alt 'Русское'] [--lang bel]
+langrepack enqueue "/srv/media/Media/Movies/X (2001)/x.mkv" [--title T --year Y --alt 'Русское'] [--lang bel] # films only: an SxxEyy file is refused (enqueue-series)
 langrepack enqueue-series "/srv/media/Media/TV Shows/Kids/X (2012)" [--lang bel [--force-lang]]   # one job per episode; episodes wait in need_rus for season donors (slice 5c)
 langrepack map "X" 1 --torrent N | --files list.txt   # dry run: which season-pack file serves which episode
 langrepack recheck-bel            # search baravik now for every rus_only film and season (langrepack-recheck.timer: Sundays 10:00; hits -> bel_found)
