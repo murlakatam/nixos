@@ -633,7 +633,7 @@ def merge(a, report):
 # arr-tools returns handles, never download URLs (they carry apikey=), so nothing secret is printed.
 ARR_TOOLS = os.environ.get("LANGREPACK_ARR_TOOLS", "arr-tools")
 INDEXERS = {"base": "baravik", "donor": "rutracker.org"}
-JUNK_CAT = re.compile(r"^(PC|Console|Audio/MP3|Books|XXX)")
+JUNK_CAT = re.compile(r"^(PC|Console|Audio/MP3|Audio/Audiobook|Books|XXX)")
 JUNK_TITLE = re.compile(r"\bOST\b|\bMP3\b|саундтрек|soundtrack|\(Score\)|isolated score|\(tracks|tracks\+\.cue", re.I)
 CUT = re.compile(r"урезанн|режиссёрск|режиссерск|extended|director'?s cut|расширенн", re.I)
 ABRIDGED = re.compile(r"урезанн", re.I)
@@ -660,6 +660,10 @@ def score(kind, r, year):
     """Higher is better; None drops the result. Returns (score, flags)."""
     t, cats = r["title"], [c for c in r.get("categories") or [] if c]
     if any(JUNK_CAT.match(c) for c in cats) or JUNK_TITLE.search(t):
+        return None, []
+    if any(c.startswith("Audio") for c in cats) and not re.search(r"[а-яё]", t, re.I):
+        # a music release: rutracker's dub tracks always carry the Russian title (Belle 2021: a Naxos opera CD
+        # 'Mademoiselle de Belle-Isle', 1.3 GB of FLAC, won as ext-audio over the anime)
         return None, []
     years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", t)]
     if year and years and all(abs(y - year) > 1 for y in years):
@@ -1260,8 +1264,6 @@ def pick_donor(j):
     rus = [i for i, s in enumerate(da) if s["language"] == "rus"]
     dub = [i for i in rus if re.search(r"dub|дубл", da[i]["title"] or "", re.I)]
     pick = dub[:1] if dub else rus if len(rus) == 1 else []
-    if not pick:
-        return None, f"{len(rus)} Russian tracks in {os.path.basename(files[0])}, none titled as the dub"
     eng = [i for i, s in enumerate(da) if s["language"] == "eng"]
     eng = eng[:1] if eng and "eng" not in j["audio"] else []
     if not pick:
@@ -1689,6 +1691,12 @@ def cmd_remerge(a):
         print(f"original not found under {replaced} (pass --base)", file=sys.stderr)
         return 2
     files = (j.get("donor") or {}).get("files") or []
+    if a.hold and j.get("donor") and not j.get("bel_base"):
+        # another donor file next (Avatar S01: split sync with a 1080p pack, the old pack gone): `choose`, which
+        # takes it to ready
+        j["remerge_base"], j["merges"] = base, []
+        save(j, "review", f"remerge from {os.path.basename(base)} on hold, choose the donor: {a.why}")
+        return 0
     if j.get("bel_base") or not files or not all(os.path.exists(f) for f in files + ([j["choice"]] if j.get("choice") else [])):
         print("remerge needs the donor's files on disk (and no baravik base)", file=sys.stderr)
         return 2
@@ -2320,6 +2328,7 @@ def main():
     rm.add_argument("id")
     rm.add_argument("why")
     rm.add_argument("--base", help="the original under repack/.replaced (default: the one the last swap kept)")
+    rm.add_argument("--hold", action="store_true", help="to review instead of ready: `choose` (e.g. --torrent N) a donor file next")
     rm.set_defaults(fn=cmd_remerge)
     rq = sub.add_parser("requeue", help="a job in review back into the queue after a fix")
     rq.add_argument("id")
