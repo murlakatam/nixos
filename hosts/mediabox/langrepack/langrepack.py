@@ -32,7 +32,10 @@ PSR_MIN = 8.0      # min peak-to-sidelobe ratio for a window to count
 GOOD_SHARE = 0.75  # share of good windows needed for a constant/ratio verdict
 MAX_DRIFT = 0.015  # max offset change over the whole film (s) for a straight mux; more gets a tempo fix
 PAL = 25025 / 24000  # donor (25 fps) slowed back to film speed: times stretch by this
-OK = ("constant", "pal", "drift-corrected", "forced")  # verdicts that get muxed (forced: the user's offset, requeue --force-offset)
+OK = ("constant", "pal", "drift-corrected", "forced", "split")  # verdicts that get muxed (forced: the user's offset, requeue --force-offset)
+SPLIT_MIN = 3  # split: strong windows needed on each side of the one jump
+SPLIT_JUMP = 0.2  # split: smallest jump (s); a slow drift splits into two runs a few tens of ms apart, which is no jump
+SPLIT_MAX = 60.0  # split: largest jump (s) filled with silence or cut; more is a missing scene: review
 DENSE_WIN = 20.0   # fallback scan: non-overlapping windows of this length over the whole runtime
 DENSE_MAX = 120    # at most this many (a 2 h film: one per minute)
 DENSE_MIN = 8      # strong windows needed, all on one line
@@ -272,6 +275,55 @@ def dense(bp, dp, bref, dref, st, need=DENSE_MIN):
     return {"stretch": st, "windows": res, "fit": f, "share": len(strong) / len(res), "dense": True} if ok else None
 
 
+def split_runs(res):
+    """One jump rather than another cut: every strong window before some time on offset A, every one after on B
+    (RotK Extended: anibel's join of the two discs adds 7.0 s of black at 7655 s; windows <=7379 s at +0.02, >=8359 s
+    at +7.12). One strong window between them may fit neither (it straddles the jump). (A, B, lo, hi) or None, where
+    the jump lies in base time [lo, hi]."""
+    s = sorted((r for r in res if r["good"]), key=lambda r: r["t"])
+    for k in range(SPLIT_MIN, len(s) - SPLIT_MIN + 1):
+        for gap in (0, 1):
+            a, b = s[:k], s[k + gap:]
+            if len(b) < SPLIT_MIN:
+                continue
+            A, B = float(np.median([r["offset"] for r in a])), float(np.median([r["offset"] for r in b]))
+            if SPLIT_JUMP <= abs(B - A) <= SPLIT_MAX and all(abs(r["offset"] - A) <= TOL for r in a) and all(abs(r["offset"] - B) <= TOL for r in b):
+                return A, B, a[-1]["t"], b[0]["t"]
+    return None
+
+
+def split_point(bp, dp, bref, dref, st, A, B, lo, hi):
+    """The jump time T (base timeline) in [lo, hi]: on 1 kHz onset envelopes, the base agrees with the donor at offset A
+    before T and at B after it; T maximises the sum of both agreements. Where neither side has sound (black, silence)
+    the score is flat: the leftmost T is taken, so the inserted gap gets the silence and no donor audio lands in it."""
+    eb = envelope(extract(bp["path"], bref, lo, hi - lo), FINE_HOP)
+    da = envelope(extract(dp["path"], dref, lo - A, hi - lo, st, pad=True), FINE_HOP)
+    db = envelope(extract(dp["path"], dref, lo - B, hi - lo, st, pad=True), FINE_HOP)
+    n = min(len(eb), len(da), len(db))
+    pa, pb = eb[:n] * da[:n], eb[:n] * db[:n]
+    score = np.concatenate([[0.0], np.cumsum(pa)]) + pb.sum() - np.concatenate([[0.0], np.cumsum(pb)])
+    top = float(score.max())
+    k = int(np.argmax(score >= top - 1e-3 * abs(top)))
+    return lo + k * FINE_HOP / SR
+
+
+def decide_split(bp, dp, bref, dref, st, runs, v):
+    """Verdict 'split' from split_runs: 1 ms offsets on each side, then the jump point."""
+    A, B, lo, hi = runs
+    sides = []
+    for off, ts in ((A, [r["t"] for r in v["windows"] if r["good"] and r["t"] <= lo]),
+                    (B, [r["t"] for r in v["windows"] if r["good"] and r["t"] >= hi])):
+        fo = np.array([refine(bp["path"], bref, dp["path"], dref, t, off, st)[0] for t in ts])
+        fo = fo[np.abs(fo - np.median(fo)) <= TOL / 2]
+        sides.append((float(np.median(fo)), float(np.median(np.abs(fo - np.median(fo))))))
+    (a, ma), (b, mb) = sides
+    t = split_point(bp, dp, bref, dref, st, a, b, lo, hi + v.get("win", 60))
+    log(f"split: {a:+.4f}s before {t:.3f}s, {b:+.4f}s after (jump {(b - a) * 1000:+.0f} ms), searched {lo:.0f}-{hi:.0f}s")
+    v.update(verdict="split", offset=a, split={"t": round(t, 3), "offset": round(b, 4)},
+             fine_spread_ms=round(max(ma, mb) * 1000, 1), sync_quality="tight" if max(ma, mb) <= 0.005 else "loose")
+    return v
+
+
 def decide(bp, dp, bref, dref, win, loose=False):
     """Speed check, then offset/slope; returns a verdict dict."""
     ratio = dp["duration"] / bp["duration"]
@@ -308,6 +360,8 @@ def decide(bp, dp, bref, dref, win, loose=False):
     for _ in range(2):
         if not best["fit"] or abs(best["fit"][1]) * bp["duration"] <= MAX_DRIFT or abs(best["fit"][1]) > 0.002:
             break
+        if split_runs(best["windows"]):
+            break  # two flat runs (one jump): a slope through both is no drift
         t = attempt(best["stretch"] * (1 + best["fit"][1]))
         if t["fit"] and len(t["fit"][2]) >= len(best["fit"][2]):
             best = t
@@ -332,6 +386,10 @@ def decide(bp, dp, bref, dref, win, loose=False):
     if best["fit"]:
         a, b, inl = best["fit"]
         v.update(offset=a, slope=b, inliers=len(inl))
+    runs = split_runs(best["windows"]) if why and "different cut" in why else None
+    if runs:
+        v["win"] = win
+        return decide_split(bp, dp, bref, dref, best["stretch"], runs, v)
     if why:
         v["verdict"] = why
         return v
@@ -413,17 +471,32 @@ def flag_args(p, first_audio):
     return out
 
 
-def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp):
-    """mkvmerge: base video + all base audio, then donor tracks delayed by offset (re-encoded if stretched)."""
+def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp, split=None):
+    """mkvmerge: base video + all base audio, then donor tracks delayed by offset (re-encoded if stretched or split).
+    split {t, a, offset}: offset a before base time t, split offset after it; the donor audio is cut at t, then
+    silence is inserted (or donor audio dropped) for the jump. `offset` minus a is a constant shift on top (verify)."""
     donor_path, donor_ids = dp["path"], [audio(dp)[i]["index"] for i in dtracks]
-    if stretch != 1.0:
+    if stretch != 1.0 or split:
         donor_path = os.path.join(tmp, "donor-audio.mka")
         cmd = [FFMPEG, "-v", "error", "-nostdin", "-y", "-i", dp["path"]]
-        for i in dtracks:
-            cmd += ["-map", f"0:a:{i}"]
+        fc = []
         for k, i in enumerate(dtracks):
             sr = audio(dp)[i]["sample_rate"] or 48000
-            cmd += [f"-filter:a:{k}", speed_filter(stretch, sr), f"-c:a:{k}", "ac3", f"-b:a:{k}", "640k"]
+            f = speed_filter(stretch, sr) if stretch != 1.0 else "anull"
+            if split:
+                cut = split["t"] - split["a"]  # donor time (stretched) at the jump
+                s2 = split["t"] - min(split["a"], split["offset"])  # donor time where the second part starts
+                gap = max(0.0, split["offset"] - split["a"])  # base has extra (black): silence
+                fc.append(f"[0:a:{i}]{f},asplit=2[p{k}][q{k}];[p{k}]atrim=end={cut:.3f},asetpts=PTS-STARTPTS[r{k}];"
+                          f"[q{k}]atrim=start={s2:.3f},asetpts=PTS-STARTPTS,adelay={gap * 1000:.0f}:all=1[s{k}];"
+                          f"[r{k}][s{k}]concat=n=2:v=0:a=1[o{k}]")
+            else:
+                fc.append(f"[0:a:{i}]{f}[o{k}]")
+        cmd += ["-filter_complex", ";".join(fc)]
+        for k, i in enumerate(dtracks):
+            cmd += ["-map", f"[o{k}]", f"-c:a:{k}", "ac3", f"-b:a:{k}", "640k"]
+            if (audio(dp)[i].get("channels") or 2) > 6:
+                cmd += [f"-ac:a:{k}", "6"]  # AC3 holds at most 5.1
         run(cmd + [donor_path], logged=True)
         donor_ids = list(range(len(dtracks)))
     ms = int(round(offset * 1000))
@@ -496,6 +569,8 @@ def merge(a, report):
     force = getattr(a, "force", None)
     if force:  # the user's own offset (Bleach E01/E02: loose Russian beats none); no verdict, verify only reported
         v = {"verdict": "forced", "offset": force["offset"], "stretch": force.get("stretch", 1.0), "sync_quality": "forced"}
+        if force.get("split"):  # the user's jump: t and the offset after it (verify still has to pass)
+            v.update(verdict="split", split=dict(force["split"]))
         report["forced"] = force
     else:
         v = decide(bp, dp, bref, dref, a.window, loose)
@@ -514,9 +589,10 @@ def merge(a, report):
         dtracks.append(dref)
         dlangs.append(audio(dp)[dref]["language"])
     offset = v["offset"]
+    split = dict(v["split"], a=v["offset"]) if v.get("split") else None
     with tempfile.TemporaryDirectory(dir=a.out) as tmp:
         for attempt in (1, 2):
-            mux(bp, dp, dtracks, dlangs, offset, v["stretch"], out, tmp)
+            mux(bp, dp, dtracks, dlangs, offset, v["stretch"], out, tmp, split)
             ob, od = out_audio_pos(bp, dlangs, bref, dtracks.index(dref))
             chk = verify(out, ob, od, bp["duration"])
             # a peak at the edge of the +/-SPAN search means no match in that window
@@ -533,13 +609,13 @@ def merge(a, report):
                 f"{report[f'verify_{attempt}']['residual_ms']} ms, spread {report[f'verify_{attempt}']['spread_ms']} ms, "
                 f"{len(good)}/{len(chk)} windows matched{' (corr >= %.2f)' % VERIFY_CORR if need == VERIFY_CONF_MIN else ''}")
             # a constant container shift (e.g. AAC priming) shows as one residual everywhere: fix once
-            if resid is not None and abs(resid) > 0.003 and attempt == 1 and not force:
+            if resid is not None and abs(resid) > 0.003 and attempt == 1 and (not force or split):
                 offset += resid
                 continue
             break
     report["output"] = out
     report["sync_ms"] = int(round(offset * 1000))
-    report["verified"] = bool(force) or (len(good) >= need and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
+    report["verified"] = bool(force and not split) or (len(good) >= need and abs(resid) <= 0.005 and mad <= (LOOSE_SPREAD if loose else 0.020))
     if ref_only and report["verified"]:
         drop = audio(probe(out))[od]["index"]
         keep = [str(st["index"]) for st in audio(probe(out)) if st["index"] != drop]
@@ -1527,6 +1603,9 @@ def cmd_requeue(a):
         j["merges"] = []  # the crash-retry counter starts fresh
         if a.force_offset is not None:
             j["force"] = {"offset": a.force_offset, "stretch": a.stretch}
+            if a.split:
+                t, b = a.split.split(":")
+                j["force"]["split"] = {"t": float(t), "offset": float(b)}
         save(j, "ready", f"requeued{' (loose sync accepted)' if a.loose else ''}"
              f"{f' (forced offset {a.force_offset:+.3f}s, stretch {a.stretch})' if a.force_offset is not None else ''}: {a.why}")
     else:  # retag
@@ -2095,6 +2174,7 @@ def main():
     rq.add_argument("why")
     rq.add_argument("--force-offset", type=float, metavar="SECONDS", help="ready: the user's offset; skips the sync verdict and the verify bar (verify is still logged)")
     rq.add_argument("--stretch", type=float, default=1.0, help="with --force-offset: donor time stretch (default 1.0)")
+    rq.add_argument("--split", metavar="T:B", help="with --force-offset A: the donor jumps at base time T (s) to offset B; verify must still pass")
     rq.add_argument("--loose", action="store_true", help="ready or need_rus: the user accepts a loose sync (dub vs dub, no original): fewer agreeing windows, up to 45 ms drift/spread")
     rq.add_argument("--untry", action="append", metavar="TEXT", help="need_rus: forget tried donors whose title holds TEXT, so the search can take them again")
     rq.set_defaults(fn=cmd_requeue)

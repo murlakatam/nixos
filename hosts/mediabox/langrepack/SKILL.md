@@ -45,6 +45,7 @@ langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a f
                                   # need_rus also works on a donor_download or ready job (drops the donor; anibel: staging kept)
                                   # and re-reads the library file's audio (it may have been swapped)
                                   # ready --force-offset S [--stretch X]: the user's own offset, no sync verdict or verify bar (user asked only)
+                                  #   --split T:B: the donor jumps at base time T to offset B (e.g. a disc join); verify must pass
 langrepack remerge <id> "why" [--base /srv/media/Transmission/repack/.replaced/...]  # a done job again from its original (kept a week), e.g. after a sync fix; needs the donor on disk
 langrepack investigating <id> --terminal tN ["what"] | --request ["what"] | --clear ["outcome"]  # card mark; --request: the web button
 langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a question on the card (needs an investigation);
