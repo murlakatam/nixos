@@ -38,6 +38,7 @@ langrepack choose <id> <file> [--tracks 0,1 --langs rus,eng --ref 1 --base-ref 1
 langrepack track-langs <id> bel,eng  # the library file's untagged audio by position (re-reads its audio); e.g. an untagged eng track that --lang bel made bel
 langrepack bel-donor <id> <file>  # a job without bel: use an `anibel fetch` file (bel dub + original audio for the sync) as donor (-> ready); staging copy kept
 langrepack drop-season <Show.Sxx> <why>  # a wrong season pack (other show, sequel): torrent removed, its episodes in review search again
+langrepack season-donor <Show.Sxx> --torrent N "why"  # a season pack by hand (already in Transmission under repack/): the next tick maps and selects its files; one pack may serve several seasons
 langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a fix: next donor (this one's torrent
                                   # is removed) / merge again (donor files on disk) / retag (jobs with no donor)
                                   # need_rus --untry "TEXT": forget tried donors whose title holds TEXT (never really tested)

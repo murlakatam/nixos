@@ -880,7 +880,7 @@ def pack_fits(title, names, season, strict=False):
     if not names_show(title, names):
         return False
     m = next(filter(None, (re.search(rx, title, re.I) for rx in (
-        r"(?:Сезон[ыа]?|Season)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?",
+        r"(?:Сезон[ыа]?|Season|Книг[аи]|Books?)\s*:?\s*0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?",
         r"\b0?(\d{1,2})(?:\s*[-–]\s*0?(\d{1,2}))?\s*сезон",
         r"\bS(\d{2})(?:\s*-\s*S?(\d{2}))?\b",
         r"\bS(\d{1,2})(?:-S?(\d{1,2}))?E\d"))), None)  # RuTracker's 'S3E1-3 of 3'
@@ -981,7 +981,7 @@ def donor_users(d, me):
     users = []
     for o in load_jobs() + load_season_donors() + load_season_donors("bases"):
         if o["id"] != me and o["state"] not in ("done", "abandoned", "exempt") and any(same(o.get(k)) for k in ("donor", "fallback_donor")):
-            users.append(o["id"])
+            users.append(o)
     return users
 
 
@@ -998,7 +998,7 @@ def drop_donor(j, why, slot="donor"):
         return save(j, "need_rus", f"{why}; anibel donor dropped, staging copy kept")
     users = donor_users(j["donor"], j["id"])
     if users:
-        return save(j, "need_rus", f"{why}; torrent {j['donor'].get('torrent')} kept, {len(users)} other jobs use it ({users[0]})")
+        return save(j, "need_rus", f"{why}; torrent {j['donor'].get('torrent')} kept, {len(users)} other jobs use it ({users[0]['id']})")
     t, err = find_torrent(j["donor"])
     if t:
         _, err = arr("transmission.remove", "--id", str(t["id"]))
@@ -1043,7 +1043,9 @@ def check_download(j, slot="donor"):
         else:
             want = pick_files(files, j.get("year"))
         idx = {f["index"] for f in want}
-        rest = [f["index"] for f in files if f["index"] not in idx]
+        # a pack shared with another job (S02 and S03 from one full-series pack): never unselect its files
+        keep = {n for o in donor_users(d, j["id"]) for n in ((o.get("donor") or {}).get("selected") or [])}
+        rest = [f["index"] for f in files if f["index"] not in idx and f["name"] not in keep]
         args = ["--wanted", ",".join(map(str, sorted(idx)))] + (["--unwanted", ",".join(map(str, rest))] if rest else [])
         for op, extra in (("transmission.select", args), ("transmission.unlimit", [])):
             _, err = arr(op, "--id", tid, *extra)
@@ -1616,6 +1618,26 @@ def cmd_requeue(a):
     return 0
 
 
+def cmd_season_donor(a):
+    """A season pack picked by hand (Avatar S02/S03: the search only found the 2024 remake's packs): torrent N, already
+    in Transmission under repack/, becomes the season's donor; the next tick maps and selects its files as usual."""
+    sd = next((x for x in load_season_donors() if x["id"] == f"donors/{a.key}"), None)
+    if not sd or sd["state"] not in ("need_rus", "review"):
+        print(f"no season donor donors/{a.key} in need_rus or review (drop-season first if it has a pack)", file=sys.stderr)
+        return 2
+    r, err = arr("transmission.list")
+    t = next((x for x in r or [] if x["id"] == a.torrent), None)
+    if err or not t or "repack" not in (t.get("downloadDir") or ""):
+        print(f"torrent {a.torrent}: not a repack torrent ({err or (t or {}).get('downloadDir', 'not found')})", file=sys.stderr)
+        return 2
+    sd["donor"] = {"title": t["name"], "score": None, "flags": ["by hand"], "torrent": t["id"], "name": t["name"],
+                   "added": int(time.time()), "selected": None}
+    sd["tried"].append(t["name"])
+    save(sd, "donor_download", f"season pack by hand: torrent {t['id']} {t['name']}: {a.why}")
+    print(f"{sd['id']}: donor_download from torrent {t['id']}")
+    return 0
+
+
 def cmd_drop_season(a):
     """A wrong season pack (another show, a sequel): remove its torrent; the season searches again (tried kept) and
     its episodes in review go back to need_rus. Episodes already merged from it are left alone."""
@@ -1625,6 +1647,9 @@ def cmd_drop_season(a):
         return 2
     if any(j.get("donor_key") == a.key and j["state"] == "merging" for j in load_jobs()):
         print("an episode is merging from this pack (without the queue lock): let it finish first", file=sys.stderr)
+        return 2
+    if donor_users(sd["donor"], sd["id"]):
+        print("other jobs use this torrent (a shared pack): it stays; nothing changed", file=sys.stderr)
         return 2
     t, err = find_torrent(sd["donor"])
     if t and not err:
@@ -1990,6 +2015,9 @@ def cleanup():
         key = sd["id"].split("/", 1)[1]
         eps = [j for j in load_jobs() if j.get("donor_key") == key]
         if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps):
+            if donor_users(sd["donor"], sd["id"]):
+                save(sd, "done", f"season done ({len(eps)} episodes); pack kept, other jobs use it")
+                continue
             t, err = find_torrent(sd["donor"])
             if t and not err:
                 _, err = arr("transmission.remove", "--id", str(t["id"]))
@@ -2182,6 +2210,11 @@ def main():
     ds.add_argument("key", help="e.g. Bleach.S01")
     ds.add_argument("why")
     ds.set_defaults(fn=cmd_drop_season)
+    sdn = sub.add_parser("season-donor", help="a season pack by hand: torrent N (in repack/) becomes the season's donor")
+    sdn.add_argument("key", help="e.g. Avatar_-_The_Last_Airbender.S02")
+    sdn.add_argument("--torrent", type=int, required=True)
+    sdn.add_argument("why")
+    sdn.set_defaults(fn=cmd_season_donor)
     pr = sub.add_parser("priority", help="queue order: a higher priority gets donors and merges first; 0 clears")
     pr.add_argument("id", help="job id or id prefix (sets every matching job)")
     pr.add_argument("n", type=int, nargs="?", help="priority (default: next, above every other job)")
@@ -2219,7 +2252,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "season-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         global QUEUE_LOCK
         lock = QUEUE_LOCK = lock_fd(".lock")
