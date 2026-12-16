@@ -1036,9 +1036,14 @@ def check_download(j, slot="donor"):
             want = [max(vids, key=lambda f: f["length"])]
         elif "eps" in j:
             m, problems = map_season([f["name"] for f in files], j["season"], j["eps"], video=slot == "bel_base")
-            if problems:
+            # a donor pack may lack a few library episodes (Avatar S02: the library's E13 is really E14, the pack joins
+            # E12E13): those go to review with the pack (choose), the rest go ahead. Fatal: duplicates, half missing
+            gaps = slot == "donor" and len(m) >= len(j["eps"]) / 2 and all(p.startswith("missing") for p in problems)
+            if problems and not gaps:
                 return drop_donor(j, "pack doesn't fit the season: " + "; ".join(problems), slot)
             d["map"] = {str(e): n for e, n in m.items()}
+            if problems:
+                log(f"{j['id']}: pack maps {len(m)} of {len(j['eps'])} episodes; {problems[0]}: those go to review")
             want = [f for f in files if f["name"] in m.values()]
         else:
             want = pick_files(files, j.get("year"))
@@ -1120,6 +1125,13 @@ def season_ready(sd):
             j["donor"]["files"] = [os.path.join(d["downloadDir"], d["map"][str(j["episode"])])]
             save(j, "ready", f"season donor complete: {os.path.basename(j['donor']['files'][0])}")
             n += 1
+        elif j.get("episode") is not None and season_key(j) == key and j["state"] == "need_rus":
+            # not in the pack's map (check_download let a few gaps through): a human picks one of its files; choose
+            # allows the season pack's files
+            j["donor_key"] = key
+            j["donor"] = {k: d[k] for k in ("title", "score", "flags", "torrent", "name", "added")}
+            j["donor"]["files"] = []
+            save(j, "review", f"E{j['episode']:02d} is not in the season pack's map: choose one of its files by hand")
     return save(sd, "ready", f"donor complete: {n} episodes ready")
 
 
