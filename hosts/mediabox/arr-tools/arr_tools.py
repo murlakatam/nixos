@@ -1466,7 +1466,6 @@ def op_sonarr_reassign(m, args):
     return {"series": sid, "episodes": spec, "old": {"path": old, "keptAt": backup}, "new": new, "plex": scans}
 
 
-
 def op_sonarr_replace(m, args):
     """Put prepared parts (files under repack/, e.g. a joined double episode cut by mkvmerge --split)
     in place of one library episode file: old kept in .replaced/<date>/ (a week), each part imported
@@ -1507,8 +1506,8 @@ def op_sonarr_replace(m, args):
     had = {i for i, e in eps.items() if e.get("episodeFileId") == ef["id"]}
     lost = had - used
     if lost:
-        raise OpError("parts leave " + ", ".join(sorted(f"S{eps[i]['seasonNumber']:02d}E{eps[i]['episodeNumber']:02d}" for i in lost))
-                      + " without a file; include it")
+        names = ", ".join(sorted(f"S{eps[i]['seasonNumber']:02d}E{eps[i]['episodeNumber']:02d}" for i in lost))
+        raise OpError(f"parts leave {names} without a file; include it")
     taken = sorted(f"S{eps[i]['seasonNumber']:02d}E{eps[i]['episodeNumber']:02d}" for i in used
                    if eps[i].get("episodeFileId") not in (0, None, ef["id"]))
     if taken:
