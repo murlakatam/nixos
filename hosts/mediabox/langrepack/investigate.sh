@@ -1,11 +1,12 @@
 # langrepack-investigate <job id> [note] | --pending: start a fresh Claude agent (auto mode) that investigates one langrepack
 # job, in a tab of the Herdr space "investigations" on mediabox (label herdr.space; the tab appears in any Herdr
-# app connected to mediabox, laptop or phone, and the agent runs with the laptop off). One at a time. Runs as eugene.
+# app connected to mediabox, laptop or phone, and the agent runs with the laptop off). Up to LANGREPACK_INVESTIGATE_MAX (3) at a time. Runs as eugene.
 export LC_ALL=C.UTF-8 # ${id:0:80} below counts characters like langrepack's Python does
 
 jobs=${LANGREPACK_JOBS:-/srv/media/Transmission/repack/jobs}
 logs=${LANGREPACK_LOGS:-/srv/media/Transmission/repack/logs}
 space=${LANGREPACK_INVESTIGATE_SPACE:?}
+max=${LANGREPACK_INVESTIGATE_MAX:-3}
 briefs=$HOME/.cache/herdr/briefs
 
 mark() { # langrepack investigating|ask ..., retried while the timer holds the queue lock (a merge: a few minutes)
@@ -53,9 +54,7 @@ if [[ ${1:-} == --place ]]; then # langrepack-investigate --place <terminal> <na
   exit 0
 fi
 
-pending=0
-if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the oldest request from the web page, if any
-  pending=1
+if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the web page's requests, oldest first, up to the cap
   # first, answers given on the page (langrepack ask --answer) go to the asking agent's tab, then the question closes
   # join, not @tsv: @tsv doubles backslashes; the CLI already made the answer one line without tabs
   while IFS=$'\t' read -r aid term answer; do
@@ -65,9 +64,15 @@ if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the oldest reques
       echo "warning: could not pass the answer on $aid to $term" >&2
     fi
   done < <(jq -r 'select(.question.answer) | [.id, .question.terminal, .question.answer.text] | join("\t")' "$jobs"/*.json)
-  IFS=$'\t' read -r id note < <(jq -rs '[.[] | select(.investigate_request and (.investigation | not))]
-    | sort_by(.investigate_request.t) | first | select(.) | [.id, .investigate_request.note] | @tsv' "$jobs"/*.json) || exit 0
-  set -- "$id" "$note"
+  # one run of this script per request: it clears stale marks and checks the cap itself; exit 3 = at the cap, the rest
+  # wait for the next trigger (an agent's --clear is one)
+  while IFS=$'\t' read -r id note; do
+    rc=0
+    "$0" "$id" "$note" || rc=$?
+    ((rc != 3)) || break
+  done < <(jq -rs '[.[] | select(.investigate_request and (.investigation | not))]
+    | sort_by(.investigate_request.t) | .[] | [.id, .investigate_request.note] | @tsv' "$jobs"/*.json)
+  exit 0
 fi
 id=${1:-}
 note=${2:-}
@@ -77,19 +82,28 @@ if [[ -z $id || $id == */* || ! -f $jobs/$id.json ]]; then
 fi
 job=$jobs/$id.json
 
-# One at a time, by the queue's marks (the agent clears its own with --clear). Its tab keeps a shell after claude
-# ends, so a live terminal alone means nothing. A mark is stale when its terminal is gone, no longer runs claude,
-# or is older than 6 h: cleared here.
+# Up to $max at a time, by the queue's marks (the agent clears its own with --clear). Its tab keeps a shell after
+# claude ends, so a live terminal alone means nothing. A mark is stale when its terminal is gone, no longer runs
+# claude, or is older than 6 h: cleared here.
 now=$(date +%s)
+live=()
 while IFS=$'\t' read -r mid term started; do
   fg=$(hc get "$term" --json 2>/dev/null | jq -r 'select(.state == "live") | .foreground.argv[0] // ""' || true)
   if [[ $fg == claude ]] && ((now - started < 6 * 3600)); then
-    echo "an investigation is already running: $mid in $term; one at a time" >&2
-    exit $((pending ? 0 : 3)) # a request waits for the next trigger (the agent's --clear is one)
+    live+=("$mid in $term")
+    if [[ $mid == "$id" ]]; then
+      echo "$id is already being investigated in $term" >&2
+      exit 4
+    fi
+    continue
   fi
   mark investigating "$mid" --clear "stale mark cleared by langrepack-investigate (agent in $term gone or done)" >/dev/null ||
     echo "warning: could not clear the stale mark on $mid" >&2
 done < <(jq -r 'select(.investigation) | [.id, .investigation.terminal, .investigation.started] | @tsv' "$jobs"/*.json)
+if ((${#live[@]} >= max)); then
+  echo "$max investigations already running (LANGREPACK_INVESTIGATE_MAX): $(printf '%s; ' "${live[@]}")" >&2
+  exit 3
+fi
 
 slug=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-20 | sed -E 's/-+$//')
 name=investigate-${slug:-job}
