@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -758,6 +759,8 @@ def job_path(jid):
 def save(j, state=None, note=""):
     if state:
         j["state"] = state
+    if j["state"] != "review" and j.pop("candidates", None) is not None:
+        shutil.rmtree(os.path.join(OUT_DIR, j["id"], "samples"), ignore_errors=True)  # choose, requeue, drop
     j["updated"] = int(time.time())
     j.setdefault("history", []).append({"t": j["updated"], "state": j["state"], "note": note})
     os.makedirs(os.path.dirname(job_path(j["id"])), exist_ok=True)  # season donors live in jobs/donors/
@@ -1245,6 +1248,11 @@ def pick_donor(j):
         dub = [f for f in rus if re.search(r"dub|дубл", f, re.I)]
         pick = dub if len(dub) == 1 else rus if len(rus) == 1 else None
         if not pick:
+            # the web card plays a clip of each (make_samples); args are what `choose ID FILE` takes besides the file
+            root = os.path.join(j["donor"].get("downloadDir") or "", j["donor"].get("name") or "")
+            j["candidates"] = [{"file": f, "track": None, "args": [],
+                                "label": os.path.basename(os.path.dirname(f)) if os.path.dirname(f) != root else os.path.basename(f)}
+                               for f in rus]
             return None, f"{len(rus)} Russian audio files, none clearly the dub: langrepack choose {j['id']} FILE"
         return (pick[0], [0], ["rus"]), None
     p = probe(files[0])
@@ -1255,8 +1263,113 @@ def pick_donor(j):
     if not pick:
         return None, f"{len(rus)} Russian tracks in {os.path.basename(files[0])}, none titled as the dub"
     eng = [i for i, s in enumerate(da) if s["language"] == "eng"]
-    tracks = pick + (eng[:1] if eng and "eng" not in j["audio"] else [])
+    eng = eng[:1] if eng and "eng" not in j["audio"] else []
+    if not pick:
+        j["candidates"] = [{"file": files[0], "track": i, "label": da[i]["title"] or f"track {i}",
+                            "args": ["--tracks", ",".join(map(str, [i] + eng)), "--langs", ",".join(["rus"] + ["eng"] * len(eng))]}
+                           for i in rus]
+        return None, f"{len(rus)} Russian tracks in {os.path.basename(files[0])}, none titled as the dub"
+    tracks = pick + eng
     return (files[0], tracks, [da[i]["language"] for i in tracks]), None
+
+
+SAMPLE_LEN = 60.0
+
+
+def speech_minute(bp, aidx):
+    """Start of a minute of the base's bel track with dialogue, for the dub clips: of 8 minutes over 15-75% of the
+    runtime, the one whose 300-3400 Hz loudness (the centre channel of 5.1: dialogue lives there) moves most at the
+    syllable rate (2-8 Hz) and is active longest. Music and effects swell slower; silence scores nothing."""
+    base, duration, ch = bp["path"], bp["duration"], audio(bp)[aidx]["channels"]
+    best = (-1.0, duration * 0.3)
+    for i in range(8):
+        t = duration * (0.15 + 0.6 * i / 7)
+        mono = "pan=mono|c0=FC" if ch and ch >= 6 else "pan=mono|c0=0.5*c0+0.5*c1" if ch == 2 else "anull"
+        x = np.frombuffer(run([FFMPEG, "-v", "error", "-nostdin", "-ss", f"{t:.3f}", "-i", base, "-t", f"{SAMPLE_LEN}",
+                               "-map", f"0:a:{aidx}", "-af", f"{mono},highpass=f=300,lowpass=f=3400,aresample={SR}",
+                               "-ac", "1", "-f", "f32le", "-"]), dtype=np.float32)
+        x = x[: len(x) // HOP * HOP]
+        if len(x) < SR * 10:
+            continue
+        db = 10 * np.log10((x.reshape(-1, HOP) ** 2).mean(axis=1) + 1e-10)  # 100 Hz
+        active = float(np.mean(db > db.max() - 30))
+        spec = np.abs(np.fft.rfft(db - db.mean()))
+        hz = np.fft.rfftfreq(len(db), HOP / SR)
+        syl = float(spec[(hz >= 2) & (hz <= 8)].sum() / (spec[(hz >= 0.3) & (hz <= 20)].sum() or 1))
+        log(f"speech minute at {t:.0f}s: syllable share {syl:.2f}, active {active:.2f}")
+        if syl * active > best[0]:
+            best = (syl * active, t)
+    return best[1]
+
+
+def make_samples(j, base, bidx):
+    """One SAMPLE_LEN mp3 per dub candidate, all at the same minute of the film, into out/<id>/samples/<n>.mp3 (664 media:
+    langrepack-web plays them on the card). Candidates whose length is not the base's (BD menu sounds) are dropped."""
+    bp = probe(base)
+    d = os.path.join(OUT_DIR, j["id"], "samples")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+    os.chmod(d, 0o775)
+    t = speech_minute(bp, bidx)
+    keep = []
+    for c in j.get("candidates") or []:
+        cp = probe(c["file"])
+        ratio = cp["duration"] / bp["duration"] if cp["duration"] else 1.0  # raw stream: no length, keep it
+        if not 0.9 < ratio < 1.1:  # PAL is 0.96
+            continue
+        out = os.path.join(d, f"{len(keep) + 1}.mp3")
+        try:
+            run([FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", f"{t * ratio:.3f}", "-i", c["file"], "-t", f"{SAMPLE_LEN}",
+                 "-map", f"0:a:{c['track'] or 0}", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", out])
+            os.chmod(out, 0o664)
+        except subprocess.CalledProcessError:
+            out = None
+        keep.append(dict(c, clip=out))
+    j["candidates"], j["sample_at"] = keep, round(t, 1)
+    return keep
+
+
+def offer_samples(j, base, base_lang):
+    """make_samples for a job going to review with dub candidates; a note for the review reason. Never fails the job."""
+    if not j.get("candidates"):
+        return ""
+    try:
+        aud = audio(apply_lang(probe(base), base_lang, j.get("lang_force", False), j.get("track_langs")))
+        bidx = next((i for i, s in enumerate(aud) if s["language"] == "bel"), 0)
+        keep = make_samples(j, base, bidx)
+        return f" ({len(keep)} clips at {j['sample_at']:.0f}s to listen to)"
+    except Exception:
+        log(traceback.format_exc())
+        j.pop("candidates", None)
+        return " (clips failed: see the job log)"
+
+
+def cmd_samples(a):
+    """(Re)make the dub clips of a job in review because no Russian file or track is clearly the dub: the next tick does
+    it, as user langrepack, who owns out/<id> (eugene and langrepack-web can't write there)."""
+    (j,) = load_jobs([a.id]) or [None]
+    if not j or j["state"] != "review" or not j.get("donor") or j.get("bel_base") or j.get("choice") or j["donor"].get("anibel"):
+        print("no such job in review with a donor to choose from", file=sys.stderr)
+        return 2
+    pick, _ = pick_donor(j)
+    if pick or not j.get("candidates"):
+        print("the donor has no dub candidates (one is clearly the dub, or none is Russian)", file=sys.stderr)
+        return 2
+    j.pop("candidates")  # unfiltered (BD menu sounds too): the tick sets them with the clips
+    j["samples_wanted"] = True
+    save(j, None, "dub clips requested")
+    print(f"{j['id']}: clips on the next tick (15 min), in out/{j['id']}/samples")
+    return 0
+
+
+def requested_samples():
+    for j in load_jobs():
+        if j.pop("samples_wanted", None):
+            if j["state"] == "review":
+                pick_donor(j)
+                save(j, None, "samples:" + offer_samples(j, j.get("remerge_base") or j["path"], j.get("lang")))
+            else:
+                save(j, None, "clips no longer needed: left review")
 
 
 def swap(j, out, st):
@@ -1307,7 +1420,7 @@ def work_one(j):
     else:
         pick, why = pick_donor(j)
         if not pick:
-            return save(j, "review", why)
+            return save(j, "review", why + offer_samples(j, base, base_lang))
     donor = pick[0]
     # .dtshd always: ffmpeg 9.0's dtshd demuxer keeps avio_skip()'s int64 in an int, so a STRMDATA chunk ending between
     # 2 and 4 GiB fails ffprobe ('Error number -N occurred'; Inception, found by an investigation agent); mkvmerge reads it
@@ -2098,6 +2211,7 @@ def cmd_tick(a):
     resume_orphans(merger)
     step_jobs(None)
     cleanup()
+    requested_samples()  # seconds of ffmpeg: any hour
     if not merger:
         print("another langrepack run (work) is merging: no merges this tick")
     # work through ready units until the budget is spent (a 26-episode season would take 6.5 h at one per tick);
@@ -2255,6 +2369,9 @@ def main():
     tl.add_argument("id")
     tl.add_argument("langs")
     tl.set_defaults(fn=cmd_track_langs)
+    sa = sub.add_parser("samples", help="(re)make 60 s clips of each Russian dub candidate of a job in review")
+    sa.add_argument("id")
+    sa.set_defaults(fn=cmd_samples)
     rb = sub.add_parser("recheck-bel", help="search baravik now for every rus_only film (the timer does it weekly)")
     rb.set_defaults(fn=cmd_recheck_bel)
     tk = sub.add_parser("tick", help="timer entry: step, cleanup, and one work job if inside the window")
@@ -2264,7 +2381,7 @@ def main():
     o.add_argument("hours", type=float)
     o.set_defaults(fn=cmd_override)
     a = ap.parse_args()
-    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "season-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "tick"):
+    if a.cmd in ("enqueue", "enqueue-series", "step", "work", "choose", "bel-donor", "drop-season", "season-donor", "exempt", "unexempt", "nudge", "investigating", "ask", "requeue", "remerge", "priority", "recheck-bel", "alt", "track-langs", "samples", "tick"):
         # one writer at a time: the timer and a manual run would otherwise both add donors for the same job
         global QUEUE_LOCK
         lock = QUEUE_LOCK = lock_fd(".lock")
