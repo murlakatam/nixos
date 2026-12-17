@@ -2192,6 +2192,12 @@ def cleanup():
             t, err = find_torrent(d)
             if t:
                 _, err = arr("transmission.remove", "--id", str(t["id"]))
+            if err and "still in the library?" in err and not any(
+                    x in err for x in ("cannot stat", "not a regular file", "path outside")):
+                # its other files are library copies (Black Out's donor: a 2049 pack whose 2036/2048 shorts Radarr
+                # imported): the torrent stays for them, a retry would only fail every tick
+                removed.append(f"{t['id']} kept (its other files are in the library)")
+                continue
             if err:
                 errs.append(f"{d.get('name') or d['torrent']}: {err}")
             else:
