@@ -1283,6 +1283,8 @@ def pick_donor(j):
     p = probe(files[0])
     da = audio(p)
     rus = [i for i, s in enumerate(da) if s["language"] == "rus"]
+    if not rus and len(da) == 1 and da[0]["language"] in (None, "und"):
+        rus = [0]  # an AVI's one mp3 can't carry a tag (Dune 2021, 'Dub RUS'): a Russian donor's only track is Russian
     dub = [i for i in rus if re.search(r"dub|дубл", da[i]["title"] or "", re.I)]
     pick = dub[:1] if dub else rus if len(rus) == 1 else []
     eng = [i for i, s in enumerate(da) if s["language"] == "eng"]
@@ -1293,7 +1295,7 @@ def pick_donor(j):
                            for i in rus]
         return None, f"{len(rus)} Russian tracks in {os.path.basename(files[0])}, none titled as the dub"
     tracks = pick + eng
-    return (files[0], tracks, [da[i]["language"] for i in tracks]), None
+    return (files[0], tracks, ["rus" if i in rus else da[i]["language"] for i in tracks]), None
 
 
 SAMPLE_LEN = 60.0
