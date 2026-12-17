@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -990,6 +991,26 @@ def donor_users(d, me):
         if o["id"] != me and o["state"] not in ("done", "abandoned", "exempt") and any(same(o.get(k)) for k in ("donor", "fallback_donor")):
             users.append(o)
     return users
+
+
+def in_library(tid):
+    """True if every file of torrent tid on disk is a plain file and one has another link (a library copy).
+    arr()'s error is cut at 200 chars, so this is checked here rather than read from it."""
+    r, err = arr("transmission.files", "--id", str(tid))
+    if err:
+        return False
+    linked = False
+    for f in r.get("files") or []:
+        try:
+            st = os.lstat(os.path.join(r["downloadDir"], f["name"]))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        linked = linked or st.st_nlink > 1
+    return linked
 
 
 def drop_donor(j, why, slot="donor"):
@@ -2192,8 +2213,7 @@ def cleanup():
             t, err = find_torrent(d)
             if t:
                 _, err = arr("transmission.remove", "--id", str(t["id"]))
-            if err and "still in the library?" in err and not any(
-                    x in err for x in ("cannot stat", "not a regular file", "path outside")):
+            if err and "files still linked" in err and in_library(t["id"]):
                 # its other files are library copies (Black Out's donor: a 2049 pack whose 2036/2048 shorts Radarr
                 # imported): the torrent stays for them, a retry would only fail every tick
                 removed.append(f"{t['id']} kept (its other files are in the library)")
