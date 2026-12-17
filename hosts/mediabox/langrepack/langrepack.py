@@ -940,7 +940,7 @@ def next_donor(j):
     j["tried"].append(c["title"])
     j.pop("choice", None)  # a hand-picked file belongs to the previous donor
     j["donor"] = {"title": c["title"], "score": round(s, 1), "flags": flags, "torrent": added["id"], "name": added.get("name"),
-                  "added": int(time.time()), "selected": None}
+                  "added": int(time.time()), "selected": None, "indexer": INDEXERS["donor"]}
     log(f"{j['id']}: donor {added['id']} {c['title']}")
     save(j, "donor_download", f"added torrent {added['id']} ({','.join(flags)})")
 
@@ -1149,7 +1149,7 @@ def season_ready(sd):
         if j.get("episode") is not None and season_key(j) == key and j["state"] == "need_rus" and str(j["episode"]) in d["map"]:
             j["donor_key"] = key
             j.pop("choice", None)
-            j["donor"] = {k: d[k] for k in ("title", "score", "flags", "torrent", "name", "added")}
+            j["donor"] = {k: d.get(k) for k in ("title", "score", "flags", "torrent", "name", "added", "indexer")}
             j["donor"]["files"] = [os.path.join(d["downloadDir"], d["map"][str(j["episode"])])]
             save(j, "ready", f"season donor complete: {os.path.basename(j['donor']['files'][0])}")
             n += 1
@@ -1157,7 +1157,7 @@ def season_ready(sd):
             # not in the pack's map (check_download let a few gaps through): a human picks one of its files; choose
             # allows the season pack's files
             j["donor_key"] = key
-            j["donor"] = {k: d[k] for k in ("title", "score", "flags", "torrent", "name", "added")}
+            j["donor"] = {k: d.get(k) for k in ("title", "score", "flags", "torrent", "name", "added", "indexer")}
             j["donor"]["files"] = []
             save(j, "review", f"E{j['episode']:02d} is not in the season pack's map: choose one of its files by hand")
     return save(sd, "ready", f"donor complete: {n} episodes ready")
@@ -1283,8 +1283,10 @@ def pick_donor(j):
     p = probe(files[0])
     da = audio(p)
     rus = [i for i, s in enumerate(da) if s["language"] == "rus"]
-    if not rus and len(da) == 1 and da[0]["language"] in (None, "und"):
-        rus = [0]  # an AVI's one mp3 can't carry a tag (Dune 2021, 'Dub RUS'): a Russian donor's only track is Russian
+    if not rus and len(da) == 1 and da[0]["language"] in (None, "und") and j["donor"].get("indexer") == INDEXERS["donor"]:
+        # an AVI's one mp3 can't carry a tag (Dune 2021, 'Dub RUS'): a RuTracker donor's only track is Russian. Only one
+        # the search found there (user, 2026-12-18): choose --torrent, season-donor and anibel donors go to review
+        rus = [0]
     dub = [i for i in rus if re.search(r"dub|дубл", da[i]["title"] or "", re.I)]
     pick = dub[:1] if dub else rus if len(rus) == 1 else []
     eng = [i for i, s in enumerate(da) if s["language"] == "eng"]
