@@ -160,6 +160,7 @@
         nix-ld.nixosModules.nix-ld
         nix-flatpak.nixosModules.nix-flatpak
         inputs.steam-pa-belarusku.nixosModules.default
+        inputs.belloc.nixosModules.default
         ./hosts/${host}/config.nix
         home-manager.nixosModules.home-manager
         # nix-index-database.nixosModules.nix-index

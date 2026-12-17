@@ -13,5 +13,6 @@
         proton-ge-bin
       ];
     };
+    belloc.enable = true; # launcher for Belarusian game translations (belloc flake)
   };
 }
