@@ -397,11 +397,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797131589,
-        "narHash": "sha256-JpPcSHznlS//02UxqUwlw0OupAms9lnFTz22WuSp6MI=",
+        "lastModified": 1797560072,
+        "narHash": "sha256-yZU/rH1qW/t63lplhN5Ixi9CdfPa0NmHqZ4ZkDRuleY=",
         "owner": "murlakatam",
         "repo": "steam-pa-belarusku",
-        "rev": "020a592e2293f236f5c2e994faefb25f2cea1212",
+        "rev": "82e1b0e7df43e8ea06cc186ab1c8fd321b1af6d2",
         "type": "github"
       },
       "original": {
