@@ -27,11 +27,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797552593,
-        "narHash": "sha256-3SIypN5GcHqKnK+6x5RMIEll3u49jXOvGCUh9mdUE2c=",
+        "lastModified": 1797558586,
+        "narHash": "sha256-C0BqjvV/Q0YXbWXJMDY3Rnfw5g/ZBh82seWxdJ7Lmgc=",
         "owner": "murlakatam",
         "repo": "belloc",
-        "rev": "5dde40194276c216594f3e527bdc5a74a44c437c",
+        "rev": "11ab64bf98a6e079456ba97961348224d7181c41",
         "type": "github"
       },
       "original": {
