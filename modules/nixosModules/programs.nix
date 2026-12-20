@@ -12,6 +12,8 @@
       extraCompatPackages = with pkgs; [
         proton-ge-bin
       ];
+      # in the FHS env so launch options can use `mangohud %command%`
+      extraPackages = [pkgs.mangohud];
     };
     belloc.enable = true; # launcher for Belarusian game translations (belloc flake)
   };

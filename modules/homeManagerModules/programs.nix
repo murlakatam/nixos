@@ -1,11 +1,29 @@
 {
   pkgs,
   host,
+  config,
   ...
 }: let
   inherit (import ../../hosts/${host}/variables.nix) gitUsername gitEmail;
 in {
   programs = {
+    # game overlay; Shift_L+F2 records a 60s frametime log for comparing graphics settings
+    mangohud = {
+      enable = true;
+      settings = {
+        fps = true;
+        frametime = true;
+        frame_timing = true;
+        gpu_stats = true;
+        gpu_temp = true;
+        vram = true;
+        cpu_stats = true;
+        ram = true;
+        log_interval = 0; # every frame, so the summary's 1%/0.1% lows are exact
+        log_duration = 60;
+        output_folder = "${config.home.homeDirectory}/mangohud-logs";
+      };
+    };
     firefox = {
       enable = true;
       # keep the legacy profile location (new default is XDG, needs a manual move)
