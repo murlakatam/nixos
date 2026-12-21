@@ -13,5 +13,6 @@
     ./vscode.nix
     ./ccstatusline
     ./claude-skills.nix
+    ./tlou-graphics.nix
   ];
 }
