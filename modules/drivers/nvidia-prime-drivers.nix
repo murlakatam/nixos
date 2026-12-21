@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.drivers.nvidia-prime;
 in {
   options.drivers.nvidia-prime = {
@@ -30,6 +31,9 @@ in {
       amdgpuBusId = cfg.amdgpuBusId;
       nvidiaBusId = cfg.nvidiaBusID;
     };
+
+    # nvidia-powerd: without it the driver stays at the 55 W base TGP instead of the firmware's 85+20 W
+    hardware.nvidia.dynamicBoost.enable = true;
 
     # Steam's FHS env has PATH=/usr/bin:/bin, so the system nvidia-offload isn't visible
     # to launch options; this puts it in /usr/bin there: `nvidia-offload %command%`.
