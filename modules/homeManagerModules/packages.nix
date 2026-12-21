@@ -61,7 +61,6 @@
     teams-for-linux
     jetbrains.datagrip
     jetbrains.goland
-    jetbrains.rider
     jetbrains.webstorm
     zenity # For winetricks dialogs 1
   ];

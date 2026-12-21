@@ -267,11 +267,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1793876309,
-        "narHash": "sha256-Wojg9lIH/hDH91iDVH2/EPw8oDSpxjxhXONbU1yf4Zg=",
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
         "type": "github"
       },
       "original": {
@@ -397,11 +397,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797560072,
-        "narHash": "sha256-yZU/rH1qW/t63lplhN5Ixi9CdfPa0NmHqZ4ZkDRuleY=",
+        "lastModified": 1797848119,
+        "narHash": "sha256-eyvCOrTYQv0G8N1ei651MitkqJcNKzLQHQJHnQ46++s=",
         "owner": "murlakatam",
         "repo": "steam-pa-belarusku",
-        "rev": "82e1b0e7df43e8ea06cc186ab1c8fd321b1af6d2",
+        "rev": "285fa77b7fd35bb72ba0da24f0143cf069849596",
         "type": "github"
       },
       "original": {
