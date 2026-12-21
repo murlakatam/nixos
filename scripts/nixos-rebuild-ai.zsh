@@ -22,6 +22,16 @@
 nixos-rebuild-ai() {
   local msg="$1"
 
+  if [[ "$msg" == (-h|--help) ]]; then
+    print -r -- "Usage: nixos-rebuild-ai \"<commit message>\" [--] [path...]
+
+Rebuild and switch proartp16 (YubiKey touch), then commit only the given paths.
+Without paths, every tracked change is committed (with a warning).
+Success prints one OK: line; failure prints the full log and exits non-zero.
+Exit 2: bad arguments. Exit 75: another rebuild holds the lock (see nix-rebuild-status)."
+    return 0
+  fi
+
   if [[ -z "$msg" ]]; then
     print -ru2 -- "ERROR: commit message required. Usage: nixos-rebuild-ai \"<commit message>\" [path...]"
     return 2
