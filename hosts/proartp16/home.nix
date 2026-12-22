@@ -93,6 +93,7 @@ in {
     ../../modules/homeManagerModules
     inputs.herdr-nix.homeManagerModules.nocompat # ai.permissions comes from ai-permissions below
     outputs.homeManagerModules.default
+    outputs.homeManagerModules.voice-dictation
   ];
 
   # Shared HM modules from this repo (modules/shared/home).
@@ -158,6 +159,10 @@ in {
     rofi.enable = true;
   };
   dotfiles.music-players.enable = true;
+  dotfiles.voice-dictation = {
+    enable = true;
+    followLayout.enable = true;
+  };
   dotfiles.messengers = {
     enable = true;
     threema.enable = true;

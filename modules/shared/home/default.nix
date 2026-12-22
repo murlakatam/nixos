@@ -31,6 +31,8 @@
   gnome = ./gnome;
   music-players = ./music-players;
   messengers = ./messengers;
+  # Not in default: it imports Hex's HM module, which clashes with a consumer that imports it too.
+  voice-dictation = import ./voice-dictation inputs.hex;
   default = {
     imports = [
       ./system-monitors

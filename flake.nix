@@ -73,6 +73,8 @@
       url = "github:murlakatam/belloc/nix-flake";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Hex voice dictation; compiles from source, so pinned (and its own nixpkgs kept) to avoid rebuilds.
+    hex.url = "github:anomalyco/hex/v3.9.1";
     ponytail = {
       url = "github:DietrichGebert/ponytail/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846";
       flake = false;
