@@ -478,6 +478,13 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp, split=None):
     split {t, a, offset}: offset a before base time t, split offset after it; the donor audio is cut at t, then
     silence is inserted (or donor audio dropped) for the jump. `offset` minus a is a constant shift on top (verify)."""
     donor_path, donor_ids = dp["path"], [audio(dp)[i]["index"] for i in dtracks]
+    # Belarusian subtitles the base lacks come along (user, 2026-12-22): a baravik base keeps the library file's, and
+    # an anibel subs donor gives nothing else. A stretched or split donor's would be out of time: not those.
+    bel_subs = [] if any(s["type"] == "subtitle" and s["language"] == "bel" for s in bp["streams"]) else [
+        s for s in dp["streams"] if s["type"] == "subtitle" and s["language"] == "bel"]
+    if bel_subs and (stretch != 1.0 or split):
+        log(f"donor's bel subtitles not carried: the donor is {'split' if split else 'stretched'}")
+        bel_subs = []
     if stretch != 1.0 or split:
         donor_path = os.path.join(tmp, "donor-audio.mka")
         cmd = [FFMPEG, "-v", "error", "-nostdin", "-y", "-i", dp["path"]]
@@ -506,12 +513,18 @@ def mux(bp, dp, dtracks, dlangs, offset, stretch, out, tmp, split=None):
     aud, order = order_args([(0, st, st["language"]) for st in audio(bp)] + [(1, st, lang) for st, lang in zip(dstreams, dlangs)])
     vid = [f"0:{st['index']}" for st in bp["streams"] if st["type"] == "video"]
     cmd = [MKVMERGE, "-q", "-o", out, "--track-order", ",".join(vid + order)]
-    cmd += flag_args(bp, aud[0][1]) + [bp["path"], "-D", "-S", "-B", "-M", "--no-chapters", "-a", ",".join(map(str, donor_ids))]
+    subs = ["-s", ",".join(str(s["index"]) for s in bel_subs)] if bel_subs else ["-S"]
+    fonts = [] if any(s["codec"] == "ass" for s in bel_subs) else ["-M"]  # .ass subtitles need their fonts
+    cmd += flag_args(bp, aud[0][1]) + [bp["path"], "-D", *subs, "-B", *fonts, "--no-chapters", "-a", ",".join(map(str, donor_ids))]
     for st, lang in zip(dstreams, dlangs):
         tid = st["index"]
         cmd += ["--sync", f"{tid}:{ms}", "--default-track-flag", f"{tid}:{'yes' if st is aud[0][1] else 'no'}"]
         if lang:
             cmd += ["--language", f"{tid}:{lang}"]
+    for s in bel_subs:
+        cmd += ["--sync", f"{s['index']}:{ms}", "--default-track-flag", f"{s['index']}:no"]
+    if bel_subs:
+        log(f"donor's bel subtitles carried: tracks {[s['index'] for s in bel_subs]}")
     cmd.append(donor_path)
     run(cmd, logged=True, ok=(0, 1))
     os.chmod(out, 0o664)
@@ -582,8 +595,11 @@ def merge(a, report):
     log(f"verdict {v['verdict']}{detail}")
     if v["verdict"] not in OK or a.dry_run:
         return 0 if v["verdict"] in OK else 3
-    dtracks = [int(x) for x in a.donor_tracks.split(",")] if a.donor_tracks else list(range(len(audio(dp))))
-    dlangs = a.donor_langs.split(",") if a.donor_langs else [audio(dp)[i]["language"] for i in dtracks]
+    if getattr(a, "subs_only", False):  # an anibel subs donor: its audio is only the sync reference, mux takes its subs
+        dtracks, dlangs = [], []
+    else:
+        dtracks = [int(x) for x in a.donor_tracks.split(",")] if a.donor_tracks else list(range(len(audio(dp))))
+        dlangs = a.donor_langs.split(",") if a.donor_langs else [audio(dp)[i]["language"] for i in dtracks]
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, a.name or os.path.splitext(os.path.basename(a.base))[0] + ".langrepack.mkv")
     ref_only = dref not in dtracks  # e.g. anibel's eng next to its bel dub: the verify needs it, the output doesn't
@@ -1438,6 +1454,8 @@ def work_one(j):
     elif j.get("choice"):
         c = j.get("choice_tracks") or {}
         pick = (j["choice"], c.get("tracks", [0]), c.get("langs", ["rus"]))
+    elif (j.get("donor") or {}).get("subs"):
+        pick = (j["donor"]["files"][0], [], [])
     elif (j.get("donor") or {}).get("anibel"):
         da = audio(probe(j["donor"]["files"][0]))
         bel = [i for i, s in enumerate(da) if s["language"] == "bel"]
@@ -1465,7 +1483,8 @@ def work_one(j):
                            donor_tracks=",".join(map(str, pick[1])), donor_langs=",".join(pick[2]),
                            window=30 if "episode" in j else 60, dry_run=False, base_lang=base_lang,
                            base_lang_force=False if bel else j.get("lang_force", False),
-                           base_track_langs=None if bel else j.get("track_langs"), loose=j.get("loose", False), force=j.get("force"))
+                           base_track_langs=None if bel else j.get("track_langs"), loose=j.get("loose", False), force=j.get("force"),
+                           subs_only=bool((j.get("donor") or {}).get("subs")))
     j["base_stat"], j["out"] = {"ino": st.st_ino, "mtime": int(st.st_mtime)}, out
     save(j, "merging", f"merge {os.path.basename(pick[0])} tracks {a.donor_tracks}")
     rc = merge_unlocked(a)
@@ -1566,21 +1585,34 @@ ANIBEL_STAGING = os.environ.get("LANGREPACK_ANIBEL", "/srv/media/Transmission/re
 
 
 def cmd_bel_donor(a):
-    """One-off: a Belarusian dub fetched by `anibel fetch` (bel + the original audio, which the sync check uses) as donor."""
+    """One-off: a Belarusian dub fetched by `anibel fetch` (bel + the original audio, which the sync check uses) as donor.
+    Or an `anibel fetch --subs` file (bel subtitles + the original audio): only its subtitles are added, synced on that
+    audio, and the job then goes back to the state it was in (a rus_only film still waits for a Belarusian dub)."""
     (j,) = load_jobs([a.id]) or [None]
     f = os.path.realpath(a.file)
-    if not j or "bel" in (j.get("audio") or []) or j["state"] not in ("rus_only", "need_rus", "review"):
-        print("no such job without bel audio (rus_only, need_rus or review)", file=sys.stderr)
-        return 2
     if os.path.commonpath([f, os.path.realpath(ANIBEL_STAGING)]) != os.path.realpath(ANIBEL_STAGING) or not os.path.isfile(f):
         print(f"file must be an `anibel fetch` output under {ANIBEL_STAGING}", file=sys.stderr)
+        return 2
+    dp = probe(f)
+    subs = not any(s["language"] == "bel" for s in audio(dp))
+    if subs and not any(s["type"] == "subtitle" and s["language"] == "bel" for s in dp["streams"]):
+        print("file has neither bel audio nor bel subtitles", file=sys.stderr)
+        return 2
+    if not j or j["state"] not in ("rus_only", "need_rus", "review") or (not subs and "bel" in (j.get("audio") or [])):
+        print("no such job " + ("in rus_only, need_rus or review" if subs else "without bel audio (rus_only, need_rus or review)"),
+              file=sys.stderr)
+        return 2
+    if subs and any(s["type"] == "subtitle" and s["language"] == "bel" for s in probe(j["path"])["streams"]):
+        print("the library file has bel subtitles already", file=sys.stderr)
         return 2
     if (j.get("donor") or {}).get("torrent"):
         print("job has a donor torrent: requeue or drop it first", file=sys.stderr)
         return 2
     j.pop("choice", None)
     j["donor"], j["merges"] = {"anibel": True, "name": os.path.basename(f), "files": [f]}, []
-    save(j, "ready", f"anibel bel dub as donor: {os.path.basename(f)}")
+    if subs:
+        j["donor"].update(subs=True, then=j["state"])
+    save(j, "ready", f"anibel bel {'subtitles' if subs else 'dub'} as donor: {os.path.basename(f)}")
     return 0
 
 
@@ -2205,6 +2237,11 @@ def cleanup():
     for j in load_jobs():
         if j["state"] != "swapped":
             continue
+        if (j.get("donor") or {}).get("subs"):
+            d = j.pop("donor")
+            save(j, d["then"], f"bel subtitles added (anibel staging copy kept: anibel rm {os.path.basename(os.path.dirname(d['files'][0]))}); "
+                 f"back to {d['then']}")
+            continue
         if (j.get("donor") or {}).get("anibel"):
             save(j, "done", f"repacked; anibel staging copy kept (anibel rm {os.path.basename(os.path.dirname(j['donor']['files'][0]))})")
             continue
@@ -2344,7 +2381,7 @@ def main():
     c.add_argument("--base-ref", type=int, help="base audio track to sync on (default: the original, else the first)")
     c.add_argument("--torrent", type=int, help="FILE is in this repack torrent instead (it becomes the job's donor; the old one stays)")
     c.set_defaults(fn=cmd_choose)
-    bd = sub.add_parser("bel-donor", help="use an `anibel fetch` file (bel dub + original audio) as a job's donor")
+    bd = sub.add_parser("bel-donor", help="use an `anibel fetch` file (bel dub + original audio, or --subs: bel subtitles + original audio) as a job's donor")
     bd.add_argument("id")
     bd.add_argument("file")
     bd.set_defaults(fn=cmd_bel_donor)
