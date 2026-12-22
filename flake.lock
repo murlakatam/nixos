@@ -397,18 +397,14 @@
         ]
       },
       "locked": {
-        "lastModified": 1797848119,
-        "narHash": "sha256-eyvCOrTYQv0G8N1ei651MitkqJcNKzLQHQJHnQ46++s=",
-        "owner": "murlakatam",
-        "repo": "steam-pa-belarusku",
-        "rev": "285fa77b7fd35bb72ba0da24f0143cf069849596",
-        "type": "github"
+        "lastModified": 1797932708,
+        "narHash": "sha256-VsxMaLNXWkJ7BxtrF6Z8XehW7lYmPpYi361I0avbgds=",
+        "path": "/home/eugene/dev/steam-be-088-test",
+        "type": "path"
       },
       "original": {
-        "owner": "murlakatam",
-        "ref": "nix-flake",
-        "repo": "steam-pa-belarusku",
-        "type": "github"
+        "path": "/home/eugene/dev/steam-be-088-test",
+        "type": "path"
       }
     },
     "systems": {
