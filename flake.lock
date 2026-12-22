@@ -397,16 +397,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797848119,
-        "narHash": "sha256-eyvCOrTYQv0G8N1ei651MitkqJcNKzLQHQJHnQ46++s=",
-        "owner": "murlakatam",
+        "lastModified": 1797972584,
+        "narHash": "sha256-43i+BsRYmYUr2S2q+CMw19qW5R1r2PT1UGPBfFx8Alg=",
+        "owner": "dzedahey",
         "repo": "steam-pa-belarusku",
-        "rev": "285fa77b7fd35bb72ba0da24f0143cf069849596",
+        "rev": "d2b4aacc6d0533148ef1c02ffe40a7544e42b9f8",
         "type": "github"
       },
       "original": {
-        "owner": "murlakatam",
-        "ref": "nix-flake",
+        "owner": "dzedahey",
+        "ref": "d2b4aac",
         "repo": "steam-pa-belarusku",
         "type": "github"
       }
