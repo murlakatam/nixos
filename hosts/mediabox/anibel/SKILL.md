@@ -19,6 +19,11 @@ anibel show tenki-no-ko --json        # full detail for scripts
 
 `--local` reads `/var/lib/anibel-index/index.sqlite`, the whole catalogue crawled hourly by `anibel-index.timer`
 (`journalctl -u anibel-index`); anibel's own search ranks badly (`Frozen 2` is buried under every `... 2`).
+For subs-only titles `--local` also shows `(subs: FORM)`, how the subtitles come (table `subforms`, one episode
+checked per title, up to 40 titles per hourly crawl, dead/unknown again after a week): `ass` = separate files on
+anibel's player and `track` = a subtitle track in the Drive file (both: `fetch --subs` can take them); `burned` = in
+the picture (nothing to take); `dead` = link gone; `unknown`. Drive files are judged from their first 4 MB (an
+mp4: also its moov at the end), never downloaded whole.
 
 `show` columns: `dub`/`sub` per episode, `host`, `audio` (languages of the audio renditions), `subs`,
 `duration`, `source` (the file name anibel encoded from: compare it with the library's release).

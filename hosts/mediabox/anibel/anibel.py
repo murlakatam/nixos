@@ -20,6 +20,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1098,7 +1099,11 @@ INDEX_SCHEMA = """
 CREATE TABLE IF NOT EXISTS titles (slug TEXT PRIMARY KEY, media_type TEXT, content_type TEXT, kind TEXT, year INT,
   title TEXT, dub TEXT, sub TEXT);
 CREATE TABLE IF NOT EXISTS dubs (slug TEXT, episode INT, seen REAL, PRIMARY KEY (slug, episode));
+CREATE TABLE IF NOT EXISTS subforms (slug TEXT PRIMARY KEY, form TEXT, note TEXT, checked REAL);
 """
+SUBFORM_PER_RUN = 40  # hourly: the first pass over ~575 subs-only titles takes a day; Drive reads 4-8 MB each
+SUBFORM_RETRY = 7 * 86400  # a dead link or an error is looked at again after a week
+DRIVE_PEEK = 4 << 20
 _ix = {"mtime": None, "titles": None}
 _ix_lock = threading.Lock()
 
@@ -1164,12 +1169,92 @@ def crawl():
             db.executemany("INSERT INTO titles VALUES (?,?,?,?,?,?,?,?)", list(rows.values()))
             db.executemany("INSERT INTO dubs VALUES (?,?,?)", new)
             db.execute("DELETE FROM dubs WHERE slug NOT IN (SELECT slug FROM titles)")
+        subforms = check_subforms(rows, db)
     finally:
         db.close()
     kinds = {}
     for r in rows.values():
         kinds[r[3]] = kinds.get(r[3], 0) + 1
-    return {"titles": len(rows), "kinds": kinds, "newDubbed": len(new) if old else 0, "baseline": not old}
+    return {"titles": len(rows), "kinds": kinds, "newDubbed": len(new) if old else 0, "baseline": not old, "subforms": subforms}
+
+
+def mp4_tail(head, size):
+    """Offset of the first top-level mp4 box past `head` (the moov after a big mdat), from the box sizes in head."""
+    pos = 0
+    while pos + 8 <= len(head):
+        n = int.from_bytes(head[pos:pos + 4], "big")
+        if n == 1 and pos + 16 <= len(head):
+            n = int.from_bytes(head[pos + 8:pos + 16], "big")  # 64-bit size
+        if n < 8:
+            return None  # 0 = to the end of the file: nothing after it
+        pos += n
+    return pos if len(head) < pos < size else None
+
+
+def drive_peek(file_id, size, name, tmp):
+    """Subtitle streams of a Drive file from its first 4 MB (and, for an mp4 whose moov sits after the media, from
+    there to the end) in a sparse file. None if ffprobe can't tell."""
+    path = os.path.join(tmp, "peek")
+
+    def get(a, b):
+        req = urllib.request.Request(DRIVE_DOWNLOAD.format(file_id), headers={"User-Agent": UA, "Range": f"bytes={a}-{b}"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            if r.status != 206:
+                raise ApiChanged(f"Drive {file_id}: no partial content (HTTP {r.status})")
+            return r.read(b - a + 1)
+    head = get(0, min(size, DRIVE_PEEK) - 1)
+    with open(path, "wb") as f:
+        f.truncate(size)
+        f.write(head)
+        tail = mp4_tail(head, size) if name.lower().endswith((".mp4", ".m4v", ".mov")) else None
+        if tail is not None and size - tail <= 8 * DRIVE_PEEK:
+            f.seek(tail)
+            f.write(get(tail, size - 1))
+    try:
+        streams = probe(path)["streams"]
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return [s for s in streams if s["codec_type"] == "subtitle"] if any(s["codec_type"] == "video" for s in streams) else None
+
+
+def subs_form(slug, episode):
+    """How a subs-only title's subtitles come: ass (separate files on anibel's player), track (a subtitle track in the
+    Drive file), burned (none separate: in the picture), dead (gone), unknown. From one episode."""
+    m = show(slug, {float(episode)})
+    srcs = m["episodes"][0]["sources"] if m["episodes"] else []
+    src = next((x for x in srcs if x["type"] == "sub"), None) or next((x for x in srcs if x.get("subtitles")), None)
+    if not src:
+        return "unknown", "no sub source"
+    if src["host"] == "hls":
+        return ("ass", f"{len(src['subtitles'])} file(s)") if src.get("subtitles") else ("burned", "no subtitle files on the player")
+    if src["host"] != "drive":
+        return "unknown", src["host"]
+    with tempfile.TemporaryDirectory() as tmp:
+        subs = drive_peek(src["id"], src["size"], src.get("sourceName") or "", tmp)
+    if subs is None:
+        return "unknown", f"header not readable: {src.get('sourceName')}"
+    return ("track", ",".join(lang3((x.get("tags") or {}).get("language")) for x in subs)) if subs else ("burned", src.get("sourceName"))
+
+
+def check_subforms(rows, db):
+    """Probe up to SUBFORM_PER_RUN subs-only titles not checked yet (dead/unknown again after SUBFORM_RETRY)."""
+    have = {slug: (form, checked) for slug, form, checked in db.execute("SELECT slug, form, checked FROM subforms")}
+    now, done = time.time(), {}
+
+    def due(slug):
+        return slug not in have or have[slug][0] in ("dead", "unknown") and now - have[slug][1] > SUBFORM_RETRY
+    todo = [r for r in rows.values() if json.loads(r[7]) and not json.loads(r[6]) and due(r[0])]
+    for r in todo[:SUBFORM_PER_RUN]:
+        try:
+            form, note = subs_form(r[0], json.loads(r[7])[0])
+        except urllib.error.HTTPError as e:
+            form, note = ("dead", f"HTTP {e.code}") if e.code in (403, 404, 410) else ("unknown", f"HTTP {e.code}")
+        except (ApiChanged, NotFound, OSError, ValueError, KeyError) as e:
+            form, note = "unknown", f"{type(e).__name__}: {e}"[:200]
+        done[form] = done.get(form, 0) + 1
+        with db:
+            db.execute("INSERT OR REPLACE INTO subforms VALUES (?,?,?,?)", (r[0], form, note, now))
+    return {"checked": done, "left": max(0, len(todo) - SUBFORM_PER_RUN)}
 
 
 def index_titles():
@@ -1187,6 +1272,10 @@ def index_titles():
         try:
             rows = db.execute("SELECT slug, media_type, content_type, kind, year, title, dub, sub FROM titles").fetchall()
             seen = db.execute("SELECT slug, episode, seen FROM dubs").fetchall()
+            try:
+                forms = dict(db.execute("SELECT slug, form FROM subforms").fetchall())
+            except sqlite3.OperationalError:  # an index from before the subforms table
+                forms = {}
         finally:
             db.close()
     except sqlite3.Error as e:
@@ -1201,7 +1290,7 @@ def index_titles():
         names = {nz_norm(c) for c in [title.get("en"), title.get("be"), title.get("ru"), *(title.get("alt") or []), slug] if c} - {""}
         titles.append({"slug": slug, "mediaType": mt, "kind": kind, "contentType": ct, "year": year, "title": title,
                        "dubEpisodes": len(dub), "subEpisodes": len(sub), "dub": dub, "names": sorted(names),
-                       "seen": by_slug.get(slug, {})})
+                       "seen": by_slug.get(slug, {}), "subsForm": forms.get(slug)})
     with _ix_lock:
         _ix.update(mtime=mtime, titles=titles)
     return titles
@@ -1622,7 +1711,8 @@ def print_search(hits):
         return
     for h in hits:
         t = h["title"]
-        print(f"{h['slug']}  [{h['mediaType']}/{h['kind']}, {h['year']}]  dub {h['dubEpisodes']} / sub {h['subEpisodes']} eps")
+        form = f" (subs: {h['subsForm']})" if h.get("subsForm") else ""
+        print(f"{h['slug']}  [{h['mediaType']}/{h['kind']}, {h['year']}]  dub {h['dubEpisodes']} / sub {h['subEpisodes']} eps{form}")
         print(f"    {t.get('en') or '-'} | {t.get('be') or '-'}" + (f" | alt: {'; '.join(t['alt'])}" if t.get("alt") else ""))
 
 
@@ -1724,7 +1814,8 @@ def main(argv=None):
                 print(f"    {r['progress'] or r['last'] or ''}")
         elif args.cmd == "index":
             res = crawl()
-            json.dump(res, sys.stdout, indent=1) if args.json else print(f"index: {res['titles']} titles " + json.dumps(res["kinds"]) + (" (baseline)" if res["baseline"] else f", {res['newDubbed']} newly dubbed episode(s)"))
+            forms = f"; subs forms checked {json.dumps(res['subforms']['checked'])}, {res['subforms']['left']} left"
+            json.dump(res, sys.stdout, indent=1) if args.json else print(f"index: {res['titles']} titles " + json.dumps(res["kinds"]) + (" (baseline)" if res["baseline"] else f", {res['newDubbed']} newly dubbed episode(s)") + forms)
         elif args.cmd == "serve-newznab":
             serve_newznab(args.port)
         elif args.cmd == "work":
