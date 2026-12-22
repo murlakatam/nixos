@@ -35,6 +35,8 @@ anibel show tenki-no-ko --json        # full detail for scripts
 ```sh
 anibel fetch Fallout-2-season --episodes 1        # one mkv per dubbed episode (or the film)
 anibel fetch vinland-saga --episodes 1-3 --audio-only   # one .mka per episode: bel audio (default), then the original; no video/subs
+anibel fetch bakemono-no-ko --subs                       # subs-only titles: <name>.bel-subs.mka = bel subtitles (+fonts) + the original audio, no video;
+                                                  # langrepack bel-donor adds the subtitles to a library file (synced on that audio)
 anibel fetch Bleach --out test --no-wait          # --out: folder under the staging dir; --no-wait: queue and return
 anibel status                                     # recent requests: state, files, last line
 anibel status <id>                                # follow one until done/failed
@@ -50,7 +52,8 @@ anibel rm .work/<name>                            # drop kept segments you won't
 - Full mkv: video (best HLS variant, or the Drive file's own), `bel` audio first and default, then the
   original audio (HLS: `en`/`ja`/... tagged eng/jpn/...), then Belarusian .ass subs if any (`субцітры` =
   full; `надпісы` = signs only, marked forced). Stream copy only (no re-encode), so it's light on CPU.
-- Episodes without a dub are skipped (said so in the output); subs-only titles give nothing.
+- Episodes without a dub are skipped (said so in the output); subs-only titles give nothing, except with `--subs`
+  (fails if a Drive file has no subtitle tracks: its subtitles are burned into the picture).
 - Idempotent: a file that is already there is skipped. A failed or interrupted fetch keeps its downloaded
   segments in `.work/`; run the same `fetch` again to resume. A request stopped mid-way (a deploy restarts the
   worker; a crash, a reboot) is queued again and resumes on its own (up to 3 times, if it was stopped within

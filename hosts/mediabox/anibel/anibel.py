@@ -340,7 +340,7 @@ def rm_dir(out):
     return out_dir("-", out)
 
 
-def enqueue(slug, episodes, audio_only, out, op="fetch"):
+def enqueue(slug, episodes, audio_only, out, op="fetch", subs_only=False):
     """op fetch: download; op rm: the worker deletes folder `out` (the caller can't: its files are the worker's)."""
     if op == "rm":
         folder = rm_dir(out)
@@ -366,7 +366,7 @@ def enqueue(slug, episodes, audio_only, out, op="fetch"):
     finally:
         os.umask(old)
     rid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
-    req = {"id": rid, "op": op, "slug": slug, "episodes": episodes, "audioOnly": audio_only,
+    req = {"id": rid, "op": op, "slug": slug, "episodes": episodes, "audioOnly": audio_only, "subsOnly": subs_only,
            "out": folder, "requested": time.time()}
     write_json(os.path.join(STATUS, rid + ".json"), {"id": rid, "request": req, "state": "queued", "lines": []})
     write_json(os.path.join(QUEUE, rid + ".json"), req)
@@ -617,7 +617,7 @@ def fetch_hls(src, work, dest, audio_only, label, status):
     ffmpeg(mux_args(inputs, audio, sub, video=not audio_only), dest)
 
 
-def fetch_drive(src, work, dest, audio_only, label, status):
+def drive_raw(src, work, label, status):
     raw = os.path.join(work, "drive.mkv")
     if not os.path.exists(raw):
         status.progress(f"{label}: downloading Drive file {src.get('sourceName')} ({(src.get('size') or 0) / 1e9:.2f} GB)")
@@ -625,6 +625,11 @@ def fetch_drive(src, work, dest, audio_only, label, status):
     if src.get("size") and os.path.getsize(raw) != src["size"]:
         os.remove(raw)
         raise RuntimeError(f"{label}: Drive file size {os.path.getsize(raw)} != {src['size']}; removed, retry")
+    return raw
+
+
+def fetch_drive(src, work, dest, audio_only, label, status):
+    raw = drive_raw(src, work, label, status)
     streams = probe(raw)["streams"]
     audio = [s for s in streams if s["codec_type"] == "audio"]
     tagged = [s for s in audio if lang3((s.get("tags") or {}).get("language")) == "bel"]
@@ -642,6 +647,52 @@ def fetch_drive(src, work, dest, audio_only, label, status):
     subs = [(0, str(s["index"]), lang3((s.get("tags") or {}).get("language")), None) for s in streams if s["codec_type"] == "subtitle"]
     args = mux_args([raw], [(0, str(bel["index"]), "bel")] + rest, subs)
     ffmpeg(args + ["-map", "0:t?"], dest)  # keep font attachments for .ass
+
+
+def fetch_subs(src, work, dest, label, status):
+    """A title anibel only subtitles: its Belarusian subtitle tracks (and fonts) plus the original audio, which
+    langrepack syncs on to add the subtitles to a library file. No video."""
+    if src["host"] == "hls":
+        master = src["master"].rsplit("/", 1)[0] + "/"
+        orig = [r for r in src["renditions"] if r["language"] not in ("bel", "be")][:1]
+        if not orig:
+            raise RuntimeError(f"{label}: no original audio rendition to sync on")
+        fetch_track(urllib.parse.urljoin(master, orig[0]["uri"]), os.path.join(work, "audio.mp4"), f"{label} audio", status, 1, 1)
+        subs = []
+        for k, url in enumerate(src.get("subtitles") or []):
+            p = os.path.join(work, f"subs-{k}.ass")
+            if not os.path.exists(p):
+                u = urllib.parse.urlsplit(url)
+                get_bytes(urllib.parse.urlunsplit(u._replace(path=urllib.parse.quote(u.path))), p)
+            subs.append((p, os.path.splitext(urllib.parse.unquote(url.rsplit("/", 1)[-1]))[0]))
+        if not subs:
+            raise RuntimeError(f"{label}: no subtitle files")
+        status.progress(f"{label}: remux")
+        ffmpeg(mux_args([os.path.join(work, "audio.mp4")] + [p for p, _ in subs], [(0, "a:0", lang3(orig[0]["language"]))],
+                        [(1 + k, "s:0", "bel", t) for k, (_, t) in enumerate(subs)], video=False), dest)
+        return
+    raw = drive_raw(src, work, label, status)
+    streams = probe(raw)["streams"]
+    tag = lambda st: (st.get("tags") or {}).get("language")  # noqa: E731
+    audio = [s for s in streams if s["codec_type"] == "audio"]
+    subs = [s for s in streams if s["codec_type"] == "subtitle"]
+    if not audio or not subs:
+        hint = "; its subtitles are probably burned into the picture" if not subs else ""
+        raise RuntimeError(f"{label}: the Drive file has {len(audio)} audio and {len(subs)} subtitle tracks{hint}")
+    status.progress(f"{label}: remux")
+    # untagged subtitles are anibel's own: Belarusian
+    args = mux_args([raw], [(0, str(s["index"]), lang3(tag(s))) for s in audio],
+                    [(0, str(s["index"]), "bel" if lang3(tag(s)) == "und" else lang3(tag(s)), (s.get("tags") or {}).get("title"))
+                     for s in subs], video=False)
+    ffmpeg(args + ["-map", "0:t?"], dest)
+
+
+def check_subs(dest, label):
+    streams = probe(dest)["streams"]
+    if not any(s["codec_type"] == "audio" for s in streams) or not any(
+            s["codec_type"] == "subtitle" and lang3((s.get("tags") or {}).get("language")) == "bel" for s in streams):
+        raise RuntimeError(f"{label}: output lacks the audio or a bel subtitle track")
+    return float(probe(dest)["format"].get("duration") or 0)
 
 
 def check_output(dest, audio_only, want_duration, label):
@@ -667,36 +718,43 @@ def run_request(req, status):
     slug = req["slug"]
     meta = show(slug, parse_episodes(req["episodes"]))
     out = out_dir(slug, os.path.relpath(req["out"], STAGING))
-    ext = ".mka" if req["audioOnly"] else ".mkv"
-    eps = [e for e in meta["episodes"] if e["dub"]]
-    skipped = [e["episode"] for e in meta["episodes"] if not e["dub"]]
+    subs_only = req.get("subsOnly")
+    ext = ".mka" if req["audioOnly"] or subs_only else ".mkv"
+    has = "sub" if subs_only else "dub"
+    eps = [e for e in meta["episodes"] if e[has]]
+    skipped = [e["episode"] for e in meta["episodes"] if not e[has]]
     if skipped:
-        status.line(f"no Belarusian dub, skipped: episodes {','.join(map(str, skipped))}")
+        status.line(f"no Belarusian {'subtitles' if subs_only else 'dub'}, skipped: episodes {','.join(map(str, skipped))}")
     if not eps:
-        raise RuntimeError("nothing to fetch: no dubbed episodes in the selection")
+        raise RuntimeError(f"nothing to fetch: no {'subtitled' if subs_only else 'dubbed'} episodes in the selection")
     os.makedirs(out, exist_ok=True)
     files, failed = [], []
     for i, e in enumerate(eps, 1):
         n = e["episode"]
         label = f"[{i}/{len(eps)}] ep {n}" if meta["kind"] == "series" else meta["slug"]
-        dest = os.path.join(out, episode_name(meta, n) + ext)
+        dest = os.path.join(out, episode_name(meta, n) + (".bel-subs" if subs_only else "") + ext)
         if os.path.exists(dest):
             status.line(f"{label}: already there: {os.path.basename(dest)}")
             files.append(dest)
             continue
-        src = next(s for s in e["sources"] if s["type"] == "dub")
-        work = os.path.join(WORK, f"{slug}-{n}-{'a' if req['audioOnly'] else 'f'}")
+        if subs_only:
+            src = next((s for s in e["sources"] if s["type"] == "sub"), None) or next(s for s in e["sources"] if s.get("subtitles"))
+        else:
+            src = next(s for s in e["sources"] if s["type"] == "dub")
+        work = os.path.join(WORK, f"{slug}-{n}-{'s' if subs_only else 'a' if req['audioOnly'] else 'f'}")
         try:
             free_ok()
             os.makedirs(work, exist_ok=True)
             t0 = time.time()
-            if src["host"] == "hls":
+            if subs_only and src["host"] in ("hls", "drive"):
+                fetch_subs(src, work, dest, label, status)
+            elif src["host"] == "hls":
                 fetch_hls(src, work, dest, req["audioOnly"], label, status)
             elif src["host"] == "drive":
                 fetch_drive(src, work, dest, req["audioOnly"], label, status)
             else:
                 raise ApiChanged(f"{label}: unknown host {src['host']} ({src.get('url')})")
-            dur = check_output(dest, req["audioOnly"], src.get("duration"), label)
+            dur = check_subs(dest, label) if subs_only else check_output(dest, req["audioOnly"], src.get("duration"), label)
             shutil.rmtree(work)
             size = os.path.getsize(dest)
             status.line(f"{label}: ok {os.path.basename(dest)} ({size / 1e9:.2f} GB, {hms(dur)}, {time.time() - t0:.0f} s)")
@@ -779,7 +837,7 @@ def work():
             status.line(f"resume: {req.get('app', 'Sonarr')} grab {req['sonarr']} = {req['slug']} episode {req['episodes']}")
             grab(req, status)
             continue
-        status.line(f"start: {req['slug']} episodes {req['episodes'] or 'all'}{' audio only' if req['audioOnly'] else ''} -> {req['out']}")
+        status.line(f"start: {req['slug']} episodes {req['episodes'] or 'all'}{' audio only' if req['audioOnly'] else ''}{' subs only' if req.get('subsOnly') else ''} -> {req['out']}")
         try:
             files, failed = run_request(req, status)
         except (ApiChanged, NotFound, RuntimeError, OSError, SystemExit) as e:
@@ -1602,6 +1660,8 @@ def main(argv=None):
     a.add_argument("slug")
     a.add_argument("--episodes", help="e.g. 1-3,5 (default: all dubbed)")
     a.add_argument("--audio-only", action="store_true", help="one .mka per episode: bel audio first (default), then the original audio; no video or subs")
+    a.add_argument("--subs", action="store_true", help="titles anibel only subtitles: one <name>.bel-subs.mka per episode, "
+                   "the Belarusian subtitles (+fonts) and the original audio (langrepack syncs on it); no video")
     a.add_argument("--out", help=f"folder under {STAGING} (default: <slug>)")
     a.add_argument("--no-wait", action="store_true", help="queue and return; follow with `anibel status`")
     a = sub.add_parser("status", help="recent fetch requests, or follow one")
@@ -1640,7 +1700,9 @@ def main(argv=None):
             res = show(args.slug, parse_episodes(args.episodes))
             json.dump(res, sys.stdout, ensure_ascii=False, indent=1) if args.json else print_show(res)
         elif args.cmd == "fetch":
-            rid = enqueue(args.slug, args.episodes, args.audio_only, args.out)
+            if args.subs and args.audio_only:
+                raise SystemExit("anibel fetch: --subs or --audio-only, not both")
+            rid = enqueue(args.slug, args.episodes, args.audio_only, args.out, subs_only=args.subs)
             print(f"queued {rid}" + ("; follow: anibel status " + rid if args.no_wait else ""), flush=True)
             if not args.no_wait:
                 return 0 if follow(rid)["state"] == "done" else 1
