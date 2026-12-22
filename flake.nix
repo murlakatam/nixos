@@ -65,7 +65,7 @@
     };
     # Belarusian Steam translation (Millennium plugin).
     steam-pa-belarusku = {
-      url = "path:/home/eugene/dev/steam-be-088-test"; # TEMP: 0.8.8 NixOS test kit (PR #2)
+      url = "github:murlakatam/steam-pa-belarusku/nix-flake";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # belloc: launcher for Belarusian game translations (fork branch with the Nix flake).
