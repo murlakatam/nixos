@@ -65,7 +65,7 @@
     };
     # Belarusian Steam translation (Millennium plugin).
     steam-pa-belarusku = {
-      url = "github:dzedahey/steam-pa-belarusku/d2b4aac"; # TEMP: 0.8.7 with the upstream module, upgrade test
+      url = "github:dzedahey/steam-pa-belarusku";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # belloc: launcher for Belarusian game translations (fork branch with the Nix flake).
