@@ -8,7 +8,8 @@
       remotePlay.openFirewall = true; # Open ports in the firewall for Steam Remote Play
       dedicatedServer.openFirewall = true; # Open ports in the firewall for Source Dedicated Server
       localNetworkGameTransfers.openFirewall = true; # Open ports in the firewall for Steam Local Network Game Transfers
-      belarusian.enable = true; # Steam па-беларуску via Millennium (steam-pa-belarusku flake)
+      belarusian.enable = false; # TEMP: removal test (steam-pa-belarusku PR #2)
+      package = pkgs.steamWithMillennium; # keep Millennium without the translation
       extraCompatPackages = with pkgs; [
         proton-ge-bin
       ];
