@@ -18,7 +18,7 @@ _nix_update_core() {
         "chore(flake): update ${kind:+$kind }inputs $(date +'%Y-%m-%d %H:%M')" "$flakeDir/flake.lock" || rc=$?
     if (( rc )); then
         print -ru2 -- "❌ Rebuild failed (exit $rc): restoring flake.lock"
-        git restore flake.lock
+        git restore --source=HEAD --staged --worktree flake.lock # the rebuild may have staged it
     fi
     return $rc
 }
