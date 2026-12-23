@@ -6,7 +6,24 @@
   outputs,
   pkgs,
   ...
-}: {
+}: let
+  # tuicr-wrapper's "new terminal window" for sessions here: Claude runs in an hc terminal with no
+  # TUI, tmux or local app, so tuicr runs in its own hc terminal and the laptop's Herdr app shows it
+  # as a popup. Blocks until tuicr exits, as the wrapper expects.
+  tuicrTerminalRun = pkgs.writeShellScript "tuicr-hc-popup" ''
+    t=$(hc run --bg --no-notify --json "$@" | ${pkgs.jq}/bin/jq -r '.address // empty')
+    [ -n "$t" ] || { echo "[tuicr] could not start tuicr in herdr-core" >&2; exit 1; }
+    # The app learns of the terminal a moment after hc run returns.
+    shown=
+    for _ in $(seq 10); do
+      hc exec --on proartp16 -- herdr-app do terminal.peek --terminal "mediabox/$t" >/dev/null 2>&1 && { shown=1; break; }
+      sleep 0.5
+    done
+    [ -n "$shown" ] || echo "[tuicr] no Herdr app popup (laptop off?): open it with 'hc attach $t' here, or peek mediabox/$t in the app" >&2
+    while [ "$(hc get "$t" 2>/dev/null | ${pkgs.jq}/bin/jq -r '.state // "gone"')" = live ]; do sleep 0.5; done
+    hc rm "$t" >/dev/null 2>&1 || true
+  '';
+in {
   imports = [inputs.home-manager.nixosModules.home-manager];
 
   # herdr-core keeps running with nobody logged in.
@@ -61,11 +78,23 @@
           remote = "git@github-brain:murlakatam/brain.git";
         };
       };
-      # Shared generic skills. in-browser needs a desktop Chrome; tuicr-review and
-      # obsidian-priority-list (+ its priority-list alias) need tuicr. build-a-demo and kungfu stay off (no package given).
+      # Shared generic skills. in-browser needs a desktop Chrome. build-a-demo and kungfu stay
+      # off (no package given).
       dotfiles.skills = {
         enable = true;
-        exclude = ["in-browser" "tuicr-review" "obsidian-priority-list" "priority-list"];
+        exclude = ["in-browser"];
+        extraSections.tuicr-review = ''
+          ## Host: mediabox
+
+          `tuicr-wrapper` runs tuicr in its own hc terminal and asks the laptop's Herdr app
+          (`hc exec --on proartp16`) to show it as a popup. If the laptop is off it prints the
+          terminal's address instead: the user opens it with `hc attach <t>` over SSH, and the
+          wrapper keeps blocking until tuicr exits.
+        '';
+      };
+      herdr-nix.tuicr = {
+        enable = true;
+        terminalRun = "${tuicrTerminalRun}";
       };
       # The vault skills' obsidian-ingest command, plus their "Vault path" sections.
       dotfiles.obsidian-second-brain = {
