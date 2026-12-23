@@ -19,7 +19,9 @@
 
 zmodload zsh/system zsh/datetime 2>/dev/null
 
-typeset -gi _nix_lock_depth=0
+# NIX_REBUILD_LOCK_HELD=1: a parent process holds the lock and runs us inside it
+# (nix-update-* calling the rebuild command), so start as if already held.
+typeset -gi _nix_lock_depth=${NIX_REBUILD_LOCK_HELD:+1}
 typeset -g _nix_lock_fd=""
 
 _nix_lock_path() {

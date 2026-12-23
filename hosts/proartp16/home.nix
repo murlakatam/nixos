@@ -99,7 +99,14 @@ in {
   # Shared HM modules from this repo (modules/shared/home).
   dotfiles.system-monitors.enable = true;
   dotfiles.cli-tools.enable = true;
-  dotfiles.shells.enable = true;
+  dotfiles.shells = {
+    enable = true;
+    nixUpdate = {
+      enable = true;
+      flakeDir = "/home/${username}/${dotfilesDir}";
+      rebuildCommand = "nixos-rebuild-ai";
+    };
+  };
   dotfiles.terminals.enable = true;
   dotfiles.file-managers = {
     enable = true;

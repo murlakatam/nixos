@@ -19,6 +19,16 @@
     #!${pkgs.zsh}/bin/zsh
     ${builtins.readFile ./nix-rebuild-status.zsh}
   '';
+  nixUpdate = name: kind: inputs:
+    pkgs.writeScriptBin name ''
+      #!${pkgs.zsh}/bin/zsh
+      source ${./nix-rebuild-lock.zsh}
+      flakeDir=${lib.escapeShellArg cfg.nixUpdate.flakeDir}
+      rebuild=${lib.escapeShellArg cfg.nixUpdate.rebuildCommand}
+      kind=${lib.escapeShellArg kind}
+      inputs=(${lib.escapeShellArgs inputs})
+      ${builtins.readFile ./nix-update.zsh}
+    '';
 in {
   options.dotfiles.shells = {
     enable = lib.mkEnableOption "zsh + zinit plugins, oh-my-posh prompt and the nix rebuild lock";
@@ -38,11 +48,32 @@ in {
       readOnly = true;
       description = "zsh lock helpers (_nix_locked) for host rebuild scripts to source.";
     };
+    nixUpdate = {
+      enable = lib.mkEnableOption "nix-update-flake (all inputs) and nix-update-ai (aiInputs): update, rebuild, commit flake.lock, all under the rebuild lock";
+      flakeDir = lib.mkOption {
+        type = lib.types.str;
+        description = "Absolute path of the flake to update.";
+      };
+      rebuildCommand = lib.mkOption {
+        type = lib.types.str;
+        description = "Command on PATH, run as `<cmd> \"<commit message>\" <flakeDir>/flake.lock`; must rebuild, commit only that path, and exit non-zero on failure (flake.lock is then restored).";
+      };
+      aiInputs = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = ["llm-agents" "ponytail" "obsidian-skills" "obsidian-second-brain" "humanlayer-skills"];
+        description = "Inputs nix-update-ai updates. Extra args to either command go to `nix flake update`.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
-      home.packages = [rebuildStatus];
+      home.packages =
+        [rebuildStatus]
+        ++ lib.optionals cfg.nixUpdate.enable [
+          (nixUpdate "nix-update-flake" "" [])
+          (nixUpdate "nix-update-ai" "AI" cfg.nixUpdate.aiInputs)
+        ];
 
       programs.oh-my-posh = {
         enable = true;
