@@ -37,7 +37,7 @@
       path = pkgs.writeText "plugin.json" (builtins.toJSON {
         name = "dotfiles-lsp";
         version = "1.0.0";
-        description = "TypeScript, C# and Python language servers from PATH.";
+        description = "TypeScript, C#, Python and Nix language servers from PATH.";
       });
     }
     {
@@ -65,6 +65,10 @@
           command = "pylsp";
           extensionToLanguage.".py" = "python";
         };
+        nixd = {
+          command = "nixd";
+          extensionToLanguage.".nix" = "nix";
+        };
       });
     }
   ];
@@ -76,7 +80,7 @@ in {
     obsidianSkills.src = srcOpt "kepano/obsidian-skills";
     showMe.src = srcOpt "humanlayer/skills (only its show-me plugin is used)";
     ponytail.src = srcOpt "DietrichGebert/ponytail";
-    lsp.enable = lib.mkEnableOption "native LSP servers for TypeScript, C# and Python";
+    lsp.enable = lib.mkEnableOption "native LSP servers for TypeScript, C#, Python and Nix";
   };
 
   config = lib.mkIf cfg.enable (lib.mkMerge [

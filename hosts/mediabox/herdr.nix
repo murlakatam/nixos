@@ -54,7 +54,7 @@ in {
         package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.oh-my-claudecode;
       };
       # As on proartp16, minus show-me (opens pages in a desktop browser). LSP: only
-      # pylsp is installed (the tools here are Python); the TS/C# entries stay idle.
+      # pylsp and nixd are installed (Python tools, Nix config); TS/C# entries stay idle.
       dotfiles.claude-plugins = {
         enable = true;
         obsidianSkills.src = inputs.obsidian-skills;
@@ -118,7 +118,9 @@ in {
       };
       home.packages = [
         inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code
-        pkgs.python3Packages.python-lsp-server # Claude LSP (claude-plugins above)
+        # Claude LSP servers (claude-plugins above)
+        pkgs.python3Packages.python-lsp-server
+        pkgs.nixd
       ];
     };
   };
