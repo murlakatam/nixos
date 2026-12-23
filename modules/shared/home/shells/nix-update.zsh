@@ -10,6 +10,11 @@
 
 _nix_update_core() {
     cd "$flakeDir" || return
+    # A failed rebuild restores flake.lock from HEAD, which would destroy a hand edit.
+    if [[ -n "$(git status --porcelain -- flake.lock)" ]]; then
+        print -ru2 -- "⛔ $flakeDir/flake.lock has uncommitted changes (staged or not). Commit or restore them first."
+        return 2
+    fi
     print -r -- "🔄 Updating ${kind:+$kind }flake inputs in $flakeDir..."
     nix flake update "${inputs[@]}" "$@" || return
 
