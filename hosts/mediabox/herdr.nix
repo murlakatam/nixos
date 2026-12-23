@@ -46,7 +46,20 @@ in {
         outputs.homeManagerModules.claude-code
         outputs.homeManagerModules.skills
         outputs.homeManagerModules.obsidian-second-brain
+        outputs.homeManagerModules.oh-my-claudecode
+        outputs.homeManagerModules.claude-plugins
       ];
+      dotfiles.oh-my-claudecode = {
+        enable = true;
+        package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.oh-my-claudecode;
+      };
+      # As on proartp16, minus show-me (opens pages in a desktop browser) and LSP (no
+      # language servers installed here).
+      dotfiles.claude-plugins = {
+        enable = true;
+        obsidianSkills.src = inputs.obsidian-skills;
+        ponytail.src = inputs.ponytail;
+      };
       # ai.permissions.* (herdr hooks + allow list) merged into ~/.claude/settings.json.
       dotfiles.ai-permissions.enable = true;
       # Shared Claude Code setup; headless, so no notifications.
