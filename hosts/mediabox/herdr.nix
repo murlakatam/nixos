@@ -53,12 +53,13 @@ in {
         enable = true;
         package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.oh-my-claudecode;
       };
-      # As on proartp16, minus show-me (opens pages in a desktop browser) and LSP (no
-      # language servers installed here).
+      # As on proartp16, minus show-me (opens pages in a desktop browser). LSP: only
+      # pylsp is installed (the tools here are Python); the TS/C# entries stay idle.
       dotfiles.claude-plugins = {
         enable = true;
         obsidianSkills.src = inputs.obsidian-skills;
         ponytail.src = inputs.ponytail;
+        lsp.enable = true;
       };
       # ai.permissions.* (herdr hooks + allow list) merged into ~/.claude/settings.json.
       dotfiles.ai-permissions.enable = true;
@@ -115,7 +116,10 @@ in {
         src = inputs.obsidian-second-brain;
         vaultPath = "/home/eugene/docs/brain";
       };
-      home.packages = [inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code];
+      home.packages = [
+        inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code
+        pkgs.python3Packages.python-lsp-server # Claude LSP (claude-plugins above)
+      ];
     };
   };
 }
