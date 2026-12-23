@@ -22,7 +22,9 @@
           --replace-fail "spawn('node'," "spawn('${node}/bin/node',"
         substituteInPlace $r/bridge/cli.cjs \
           --replace-fail 'spawn)("node", ["-e", daemonScript]' 'spawn)("${node}/bin/node", ["-e", daemonScript]'
-        substituteInPlace $r/dist/utils/omc-cli-rendering.js $r/bridge/cli.cjs $r/bridge/team.js $r/bridge/runtime-cli.cjs \
+        # shortcut: 5.8.x renders it in bridge/team.js, newer in scripts/lib/stalled-waiters.mjs; drop the team.js branch once every consumer's llm-agents is past it.
+        if [ -e $r/bridge/team.js ]; then rendered=$r/bridge/team.js; else rendered=$r/scripts/lib/stalled-waiters.mjs; fi
+        substituteInPlace $r/dist/utils/omc-cli-rendering.js $r/bridge/cli.cjs $r/bridge/runtime-cli.cjs $rendered \
           --replace-fail 'node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs' '${node}/bin/node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs'
       '';
   });
