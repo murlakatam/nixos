@@ -27,6 +27,8 @@
         outputs.homeManagerModules.knowledge-base
         outputs.homeManagerModules.ai-permissions
         outputs.homeManagerModules.claude-code
+        outputs.homeManagerModules.skills
+        outputs.homeManagerModules.obsidian-second-brain
       ];
       # ai.permissions.* (herdr hooks + allow list) merged into ~/.claude/settings.json.
       dotfiles.ai-permissions.enable = true;
@@ -58,6 +60,18 @@
           path = "/home/eugene/docs/brain";
           remote = "git@github-brain:murlakatam/brain.git";
         };
+      };
+      # Shared generic skills. in-browser needs a desktop Chrome; tuicr-review and
+      # obsidian-priority-list (+ its priority-list alias) need tuicr. build-a-demo and kungfu stay off (no package given).
+      dotfiles.skills = {
+        enable = true;
+        exclude = ["in-browser" "tuicr-review" "obsidian-priority-list" "priority-list"];
+      };
+      # The vault skills' obsidian-ingest command, plus their "Vault path" sections.
+      dotfiles.obsidian-second-brain = {
+        enable = true;
+        src = inputs.obsidian-second-brain;
+        vaultPath = "/home/eugene/docs/brain";
       };
       home.packages = [inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code];
     };
