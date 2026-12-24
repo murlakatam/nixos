@@ -255,6 +255,11 @@ in {
         SEARCHARR_SETTINGS = "${settings}";
       };
       serviceConfig = {
+        # Logs written before the redaction patch held arr keys in request URLs: scrub them in place.
+        ExecStartPre = pkgs.writeShellScript "searcharr-scrub-logs" ''
+          ${pkgs.findutils}/bin/find /var/lib/searcharr/logs -type f -name '*.log*' \
+            -exec ${pkgs.gnused}/bin/sed -i -E 's/(api_?key=)[^&[:space:]]+/\1[redacted]/Ig' {} + || true
+        '';
         ExecStart = "${searcharr}/bin/searcharr --console-logging";
         Restart = "always";
         RestartSec = 10;

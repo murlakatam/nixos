@@ -1,7 +1,84 @@
+diff --git a/api/api_client.py b/api/api_client.py
+index cc40a31..e5c6ff5 100644
+--- a/api/api_client.py
++++ b/api/api_client.py
+@@ -46,6 +46,8 @@ class ApiClient(object):
+             )
+         
+         # Discover API version and set appropriate endpoint format
++        # NIX PATCH: the key goes in the X-Api-Key header, never in a URL (URLs end up in logs and exceptions)
++        self._headers = {"X-Api-Key": api_key}
+         self.version = self.discover_version(api_url, api_key)
+         self.api_url = self._get_api_url_format(api_url, api_key)
+         
+@@ -65,7 +67,7 @@ class ApiClient(object):
+         """
+         api_version = "v3"
+         try:
+-            temp_api_url = f"{api_url}/api/{api_version}/{{endpoint}}?apikey={api_key}"
++            temp_api_url = f"{api_url}/api/{api_version}/{{endpoint}}"
+             self.api_url = temp_api_url  # Temporarily set for _api_get
+             service_info = self._api_get("system/status")
+             version = service_info.get("version")
+@@ -79,7 +81,7 @@ class ApiClient(object):
+ 
+         # Fall back to legacy API
+         try:
+-            temp_api_url = f"{api_url}/api/{{endpoint}}?apikey={api_key}"
++            temp_api_url = f"{api_url}/api/{{endpoint}}"
+             self.api_url = temp_api_url  # Temporarily set for _api_get
+             service_info = self._api_get("system/status")
+             version = service_info.get("version")
+@@ -107,15 +109,15 @@ class ApiClient(object):
+         """
+         if self.service_name == "sonarr":
+             if self.version and self.version.startswith("4."):
+-                return f"{api_url}/api/v3/{{endpoint}}?apikey={api_key}"
+-            return f"{api_url}/api/{{endpoint}}?apikey={api_key}"
++                return f"{api_url}/api/v3/{{endpoint}}"
++            return f"{api_url}/api/{{endpoint}}"
+         elif self.service_name == "radarr":
+             if self.version and not self.version.startswith("0."):
+-                return f"{api_url}/api/v3/{{endpoint}}?apikey={api_key}"
+-            return f"{api_url}/api/{{endpoint}}?apikey={api_key}"
++                return f"{api_url}/api/v3/{{endpoint}}"
++            return f"{api_url}/api/{{endpoint}}"
+         else:
+             # Default format if service is unknown
+-            return f"{api_url}/api/{{endpoint}}?apikey={api_key}"
++            return f"{api_url}/api/{{endpoint}}"
+ 
+     def get_root_folders(self):
+         """Get all root folders configured in the service.
+@@ -289,10 +291,10 @@ class ApiClient(object):
+             dict: Response JSON. Raises requests.HTTPError on non-2xx response.
+         """
+         url = self.api_url.format(endpoint=endpoint)
+-        for k, v in params.items():
+-            url += f"&{k}={v}"
++        for i, (k, v) in enumerate(params.items()):
++            url += f"{'&' if i else '?'}{k}={v}"
+         self.logger.debug(f"Submitting GET request: [{url}]")
+-        r = requests.get(url)
++        r = requests.get(url, headers=self._headers)
+         if r.status_code not in [200, 201, 202, 204]:
+             r.raise_for_status()
+         return r.json()
+@@ -309,7 +311,7 @@ class ApiClient(object):
+         """
+         url = self.api_url.format(endpoint=endpoint)
+         self.logger.debug(f"Submitting POST request: [{url}]; params: [{params}]")
+-        r = requests.post(url, json=params)
++        r = requests.post(url, json=params, headers=self._headers)
+         if r.status_code not in [200, 201, 202, 204]:
+             r.raise_for_status()
+         return r.json()
+\ No newline at end of file
 diff --git a/bot/callbacks/base/tag_selection.py b/bot/callbacks/base/tag_selection.py
+index e461401..ced904b 100644
 --- a/bot/callbacks/base/tag_selection.py
 +++ b/bot/callbacks/base/tag_selection.py
-@@ -125,7 +125,9 @@
+@@ -125,7 +125,9 @@ async def process_tags(service, service_config, cid, user):
      
      # Add username tag if enabled
      if service_config.get("tag_with_username", True):
@@ -13,9 +90,10 @@ diff --git a/bot/callbacks/base/tag_selection.py b/bot/callbacks/base/tag_select
              tags.append(str(tag_id))
          else:
 diff --git a/bot/callbacks/radarr_callbacks.py b/bot/callbacks/radarr_callbacks.py
+index db582d5..8ff88f0 100644
 --- a/bot/callbacks/radarr_callbacks.py
 +++ b/bot/callbacks/radarr_callbacks.py
-@@ -153,6 +153,9 @@
+@@ -153,6 +153,9 @@ async def handle_add_movie(update, context, bot, convo, cid, i, op_flags):
      
      # Step 6: Handle the result
      if added:
@@ -26,9 +104,10 @@ diff --git a/bot/callbacks/radarr_callbacks.py b/bot/callbacks/radarr_callbacks.
          await query.message.reply_text(translate("added", title=r["title"]))
          await query.message.delete()
 diff --git a/bot/callbacks/sonarr_callbacks.py b/bot/callbacks/sonarr_callbacks.py
+index b5877f7..f2c2954 100644
 --- a/bot/callbacks/sonarr_callbacks.py
 +++ b/bot/callbacks/sonarr_callbacks.py
-@@ -183,6 +183,9 @@
+@@ -183,6 +183,9 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
      
      # Step 7: Handle the result
      if added:
@@ -39,7 +118,9 @@ diff --git a/bot/callbacks/sonarr_callbacks.py b/bot/callbacks/sonarr_callbacks.
          await query.message.reply_text(translate("added", title=r["title"]))
          await query.message.delete()
 diff --git a/bot/command_menu.py b/bot/command_menu.py
---- a/bot/command_menu.py
+new file mode 100644
+index 0000000..b2b208b
+--- /dev/null
 +++ b/bot/command_menu.py
 @@ -0,0 +1,59 @@
 +"""
@@ -101,10 +182,31 @@ diff --git a/bot/command_menu.py b/bot/command_menu.py
 +            logger.info(f"Command menu set for {label}: {', '.join('/' + c.command for c in cmds)}")
 +        except Exception as e:  # e.g. an admin who never opened a private chat with the bot
 +            logger.warning(f"Command menu for {label} failed: {type(e).__name__}: {e}")
+diff --git a/bot/commands/__init__.py b/bot/commands/__init__.py
+index 71b455b..8d745d1 100644
+--- a/bot/commands/__init__.py
++++ b/bot/commands/__init__.py
+@@ -54,6 +54,15 @@ def register_commands(application, bot):
+                 CommandHandler(cmd, lambda update, context: movie_command(update, context, bot))
+             )
+     
++    # NIX PATCH: /status (family request states); only when searcharr_status_enabled
++    if getattr(settings, "searcharr_status_enabled", False):
++        from bot.status import status_command
++        for cmd in getattr(settings, "searcharr_status_command_aliases", ["status"]):
++            logger.debug(f"Registering [/{cmd}] as a status command")
++            application.add_handler(
++                CommandHandler(cmd, lambda update, context: status_command(update, context, bot))
++            )
++
+     # Register users management commands
+     for cmd in settings.searcharr_users_command_aliases:
+         logger.debug(f"Registering [/{cmd}] as a users command")
 diff --git a/bot/commands/help.py b/bot/commands/help.py
+index 59bfbb2..793e238 100644
 --- a/bot/commands/help.py
 +++ b/bot/commands/help.py
-@@ -70,6 +70,17 @@
+@@ -70,6 +70,17 @@ async def help_command(update, context, bot):
              )
          )
      
@@ -122,7 +224,7 @@ diff --git a/bot/commands/help.py b/bot/commands/help.py
      # Add admin help if the user is an admin
      if auth_level == 2:
          help_text.append(
-@@ -82,7 +93,27 @@
+@@ -82,7 +93,27 @@ async def help_command(update, context, bot):
          )
      
      # Format and send the help message
@@ -152,29 +254,11 @@ diff --git a/bot/commands/help.py b/bot/commands/help.py
      else:
          await update.message.reply_text(translate("no_features"))
 \ No newline at end of file
-diff --git a/bot/commands/__init__.py b/bot/commands/__init__.py
---- a/bot/commands/__init__.py
-+++ b/bot/commands/__init__.py
-@@ -54,6 +54,15 @@
-                 CommandHandler(cmd, lambda update, context: movie_command(update, context, bot))
-             )
-     
-+    # NIX PATCH: /status (family request states); only when searcharr_status_enabled
-+    if getattr(settings, "searcharr_status_enabled", False):
-+        from bot.status import status_command
-+        for cmd in getattr(settings, "searcharr_status_command_aliases", ["status"]):
-+            logger.debug(f"Registering [/{cmd}] as a status command")
-+            application.add_handler(
-+                CommandHandler(cmd, lambda update, context: status_command(update, context, bot))
-+            )
-+
-     # Register users management commands
-     for cmd in settings.searcharr_users_command_aliases:
-         logger.debug(f"Registering [/{cmd}] as a users command")
 diff --git a/bot/commands/start.py b/bot/commands/start.py
+index 20ee68e..c3fefaa 100644
 --- a/bot/commands/start.py
 +++ b/bot/commands/start.py
-@@ -26,6 +26,27 @@
+@@ -26,6 +26,27 @@ async def start_command(update, context, bot):
      # Extract password from message
      password = strip_entities(update.message)
      
@@ -203,9 +287,10 @@ diff --git a/bot/commands/start.py b/bot/commands/start.py
      if password and password == settings.searcharr_admin_password:
          # Add user as admin
 diff --git a/bot/commands/users.py b/bot/commands/users.py
+index efe82f6..b79f877 100644
 --- a/bot/commands/users.py
 +++ b/bot/commands/users.py
-@@ -54,6 +54,20 @@
+@@ -54,6 +54,20 @@ async def users_command(update, context, bot):
          )
          return
      
@@ -227,7 +312,9 @@ diff --git a/bot/commands/users.py b/bot/commands/users.py
      users = get_users()
      
 diff --git a/bot/declarative.py b/bot/declarative.py
---- a/bot/declarative.py
+new file mode 100644
+index 0000000..10f3138
+--- /dev/null
 +++ b/bot/declarative.py
 @@ -0,0 +1,123 @@
 +"""
@@ -354,7 +441,9 @@ diff --git a/bot/declarative.py b/bot/declarative.py
 +    rows.sort(key=lambda r: -r["requested_at"])
 +    return rows
 diff --git a/bot/notify.py b/bot/notify.py
---- a/bot/notify.py
+new file mode 100644
+index 0000000..f0e6a19
+--- /dev/null
 +++ b/bot/notify.py
 @@ -0,0 +1,657 @@
 +"""
@@ -1015,9 +1104,10 @@ diff --git a/bot/notify.py b/bot/notify.py
 +    )
 +    return server
 diff --git a/bot/searcharr_bot.py b/bot/searcharr_bot.py
+index 31280ef..6959137 100644
 --- a/bot/searcharr_bot.py
 +++ b/bot/searcharr_bot.py
-@@ -5,7 +5,13 @@
+@@ -5,7 +5,13 @@ Main Bot Class
  By Todd Roberts
  https://github.com/toddrob99/searcharr
  """
@@ -1032,7 +1122,7 @@ diff --git a/bot/searcharr_bot.py b/bot/searcharr_bot.py
  
  from api.sonarr import Sonarr
  from api.radarr import Radarr
-@@ -115,8 +121,32 @@
+@@ -115,8 +121,32 @@ class SearcharrBot:
          self.logger.info("Starting Searcharr bot...")
          
          # Build the application
@@ -1066,7 +1156,7 @@ diff --git a/bot/searcharr_bot.py b/bot/searcharr_bot.py
          # Register command handlers from each module
          register_commands(application, self)
          
-@@ -129,5 +159,9 @@
+@@ -129,5 +159,9 @@ class SearcharrBot:
          else:
              self.logger.info("Developer mode is enabled; skipping registration of error handler--exceptions will be raised.")
          
@@ -1078,7 +1168,9 @@ diff --git a/bot/searcharr_bot.py b/bot/searcharr_bot.py
          application.run_polling()
 \ No newline at end of file
 diff --git a/bot/status.py b/bot/status.py
---- a/bot/status.py
+new file mode 100644
+index 0000000..0e86f82
+--- /dev/null
 +++ b/bot/status.py
 @@ -0,0 +1,315 @@
 +"""
@@ -1397,9 +1489,10 @@ diff --git a/bot/status.py b/bot/status.py
 +    logger.info(f"/status for user id={user.id}: {len(text)} chars")
 +    await update.message.reply_text(text, parse_mode="HTML", disable_web_page_preview=True)
 diff --git a/bot/utils/auth.py b/bot/utils/auth.py
+index 8fb8421..84a39f5 100644
 --- a/bot/utils/auth.py
 +++ b/bot/utils/auth.py
-@@ -111,4 +111,49 @@
+@@ -111,4 +111,49 @@ def authenticated(user_id):
          logger.error(f"Error checking authentication: {e}")
      
      logger.debug(f"Did not find user [{user_id}] in the database.")
@@ -1452,9 +1545,10 @@ diff --git a/bot/utils/auth.py b/bot/utils/auth.py
 +        return 2 if u.get("admin") else 1
 +    return _db_authenticated(user_id)
 diff --git a/bot/utils/database.py b/bot/utils/database.py
+index d241c37..d523760 100644
 --- a/bot/utils/database.py
 +++ b/bot/utils/database.py
-@@ -14,7 +14,8 @@
+@@ -14,7 +14,8 @@ from bot.utils.log import set_up_logger
  
  logger = set_up_logger("database")
  
@@ -1465,9 +1559,10 @@ diff --git a/bot/utils/database.py b/bot/utils/database.py
  DBLOCK = Lock()
  
 diff --git a/bot/utils/formatting.py b/bot/utils/formatting.py
+index 73c6824..2998b91 100644
 --- a/bot/utils/formatting.py
 +++ b/bot/utils/formatting.py
-@@ -136,7 +136,8 @@
+@@ -136,7 +136,8 @@ def prepare_response(
                  keyboard.append(
                      [
                          InlineKeyboardButton(
@@ -1478,9 +1573,47 @@ diff --git a/bot/utils/formatting.py b/bot/utils/formatting.py
                          )
                      ],
 diff --git a/bot/utils/log.py b/bot/utils/log.py
+index 577cba0..fc8ce23 100644
 --- a/bot/utils/log.py
 +++ b/bot/utils/log.py
-@@ -59,8 +59,10 @@
+@@ -7,6 +7,7 @@ https://github.com/toddrob99/searcharr
+ """
+ import logging
+ import os
++import re
+ import sys
+ from logging.handlers import RotatingFileHandler
+ 
+@@ -14,6 +15,28 @@ _verbose = False
+ _console_logging = False
+ 
+ 
++# NIX PATCH: no secret ever reaches a log. Redacts arr API keys (query string or header) and the
++# Telegram bot token in every record, including exception text, before any handler formats it.
++_SECRET = re.compile(
++    r"(?i)(api_?key=|x-api-key['\"]?\s*[:=]\s*['\"]?|token=|password=)[^&\s'\"]+"
++    r"|(?<=/bot)\d+:[A-Za-z0-9_-]+"
++)
++
++
++def redact(text):
++    return _SECRET.sub(lambda m: (m.group(1) or "") + "[redacted]", str(text))
++
++
++class RedactFilter(logging.Filter):
++    def filter(self, record):
++        record.msg = redact(record.getMessage())
++        record.args = None
++        if record.exc_info:
++            record.exc_text = redact(logging.Formatter().formatException(record.exc_info))
++            record.exc_info = None
++        return True
++
++
+ def configure_logging(verbose=False, console_logging=False):
+     """Set global logging defaults for all subsequent set_up_logger calls.
+ 
+@@ -59,8 +82,10 @@ def set_up_logger(logger_name, verbose=None, console_logging=None):
      )
  
      # Set up file logging
@@ -1492,10 +1625,26 @@ diff --git a/bot/utils/log.py b/bot/utils/log.py
          "logs",
      )
  
+@@ -75,12 +100,14 @@ def set_up_logger(logger_name, verbose=None, console_logging=None):
+         backupCount=5,
+     )
+     file_handler.setFormatter(log_format)
++    file_handler.addFilter(RedactFilter())
+     logger.addHandler(file_handler)
+ 
+     # Add console handler if enabled
+     if console_logging:
+         console_handler = logging.StreamHandler(sys.stdout)
+         console_handler.setFormatter(log_format)
++        console_handler.addFilter(RedactFilter())
+         logger.addHandler(console_handler)
+ 
+     return logger
 diff --git a/config/settings_loader.py b/config/settings_loader.py
+index 8a4845c..0cdf0d4 100644
 --- a/config/settings_loader.py
 +++ b/config/settings_loader.py
-@@ -11,7 +11,12 @@
+@@ -11,7 +11,12 @@ import shutil
  import sys
  
  _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -1510,7 +1659,9 @@ diff --git a/config/settings_loader.py b/config/settings_loader.py
  
  
 diff --git a/lang/be-by.yml b/lang/be-by.yml
---- a/lang/be-by.yml
+new file mode 100644
+index 0000000..075c04a
+--- /dev/null
 +++ b/lang/be-by.yml
 @@ -0,0 +1,97 @@
 +language_ietf: be-by
@@ -1611,9 +1762,10 @@ diff --git a/lang/be-by.yml b/lang/be-by.yml
 +start_declarative_admin_ok: Вы ўжо адміністратар. Адміністратары задаюцца ў канфігурацыі сервера (Nix).
 +help_desc_help: спіс каманд
 diff --git a/lang/en-us.yml b/lang/en-us.yml
+index 8bff323..19af13f 100644
 --- a/lang/en-us.yml
 +++ b/lang/en-us.yml
-@@ -59,3 +59,39 @@
+@@ -59,3 +59,39 @@ help_sonarr: Use {series_commands} to add a series to Sonarr.
  help_radarr: Use {movie_commands} to add a movie to Radarr.
  no_features: Sorry, but all of my features are currently disabled.
  admin_help: Since you are an admin, you can also use {commands} to manage users.
