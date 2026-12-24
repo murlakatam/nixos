@@ -1104,7 +1104,7 @@ index 0000000..f0e6a19
 +    )
 +    return server
 diff --git a/bot/searcharr_bot.py b/bot/searcharr_bot.py
-index 31280ef..6959137 100644
+index 31280ef..e09c5f6 100644
 --- a/bot/searcharr_bot.py
 +++ b/bot/searcharr_bot.py
 @@ -5,7 +5,13 @@ Main Bot Class
@@ -1122,7 +1122,19 @@ index 31280ef..6959137 100644
  
  from api.sonarr import Sonarr
  from api.radarr import Radarr
-@@ -115,8 +121,32 @@ class SearcharrBot:
+@@ -89,8 +95,9 @@ class SearcharrBot:
+             
+         except Exception as e:
+             self.logger.error(f"Failed to initialize {service_name.title()}: {e}")
+-            setattr(settings, f"{service_name}_enabled", False)
+-            return None
++            # NIX PATCH: an enabled service that is not up yet (e.g. at boot) must not be disabled for the
++            # whole run (the bot then silently ignores /movie or /series): exit, systemd restarts us.
++            raise SystemExit(1)
+     
+     def _validate_settings(self):
+         """Validate and set defaults for settings."""
+@@ -115,8 +122,32 @@ class SearcharrBot:
          self.logger.info("Starting Searcharr bot...")
          
          # Build the application
@@ -1156,7 +1168,7 @@ index 31280ef..6959137 100644
          # Register command handlers from each module
          register_commands(application, self)
          
-@@ -129,5 +159,9 @@ class SearcharrBot:
+@@ -129,5 +160,9 @@ class SearcharrBot:
          else:
              self.logger.info("Developer mode is enabled; skipping registration of error handler--exceptions will be raised.")
          
