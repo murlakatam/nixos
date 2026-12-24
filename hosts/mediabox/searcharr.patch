@@ -1,5 +1,5 @@
 diff --git a/api/api_client.py b/api/api_client.py
-index cc40a31..e5c6ff5 100644
+index cc40a31..89c5917 100644
 --- a/api/api_client.py
 +++ b/api/api_client.py
 @@ -46,6 +46,8 @@ class ApiClient(object):
@@ -29,12 +29,15 @@ index cc40a31..e5c6ff5 100644
              self.api_url = temp_api_url  # Temporarily set for _api_get
              service_info = self._api_get("system/status")
              version = service_info.get("version")
-@@ -107,15 +109,15 @@ class ApiClient(object):
+@@ -106,16 +108,17 @@ class ApiClient(object):
+             str: Formatted API URL string with endpoint placeholder
          """
          if self.service_name == "sonarr":
-             if self.version and self.version.startswith("4."):
+-            if self.version and self.version.startswith("4."):
 -                return f"{api_url}/api/v3/{{endpoint}}?apikey={api_key}"
 -            return f"{api_url}/api/{{endpoint}}?apikey={api_key}"
++            # NIX PATCH: Sonarr 5 (and later) still serves /api/v3; upstream only checked for "4."
++            if self.version and self.version.split(".")[0].isdigit() and int(self.version.split(".")[0]) >= 4:
 +                return f"{api_url}/api/v3/{{endpoint}}"
 +            return f"{api_url}/api/{{endpoint}}"
          elif self.service_name == "radarr":
@@ -50,7 +53,7 @@ index cc40a31..e5c6ff5 100644
  
      def get_root_folders(self):
          """Get all root folders configured in the service.
-@@ -289,10 +291,10 @@ class ApiClient(object):
+@@ -289,10 +292,10 @@ class ApiClient(object):
              dict: Response JSON. Raises requests.HTTPError on non-2xx response.
          """
          url = self.api_url.format(endpoint=endpoint)
@@ -64,7 +67,7 @@ index cc40a31..e5c6ff5 100644
          if r.status_code not in [200, 201, 202, 204]:
              r.raise_for_status()
          return r.json()
-@@ -309,7 +311,7 @@ class ApiClient(object):
+@@ -309,7 +312,7 @@ class ApiClient(object):
          """
          url = self.api_url.format(endpoint=endpoint)
          self.logger.debug(f"Submitting POST request: [{url}]; params: [{params}]")
