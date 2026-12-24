@@ -588,6 +588,15 @@
       ${envExports}
       exec ${lib.getExe declarr} --${mode} ${configFile}
     '';
+
+  # Prowlarr copies its own key into the indexers it pushes to Radarr/Sonarr. They return it masked, so a
+  # normal sync never notices a rotated key (searches get 401); force one. The key goes via stdin, not argv.
+  forceIndexerSync = pkgs.writeShellScript "prowlarr-force-indexer-sync" ''
+    set -o pipefail
+    printf 'X-Api-Key: %s\n' "$(< "$CREDENTIALS_DIRECTORY/arr-prowlarr-apikey")" |
+      ${lib.getExe pkgs.curl} -fsS -o /dev/null -H @- --json '{"name":"ApplicationIndexerSync","forceSync":true}' \
+        http://127.0.0.1:9696/api/v1/command
+  '';
 in {
   options.mediabox.declarr = {
     enable = lib.mkEnableOption "declarr oneshot (needs the sops keys in secretNames first)";
@@ -641,6 +650,7 @@ in {
           then "sync"
           else "diff"
         );
+        ExecStartPost = lib.mkIf cfg.sync forceIndexerSync;
         # --diff exits 2 when the live config differs: that is a result, not a failure
         SuccessExitStatus = lib.mkIf (!cfg.sync) "2";
         PrivateTmp = true;
