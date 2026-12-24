@@ -18,8 +18,8 @@
   #   7. status: /status command (bot/status.py), live state of tracked requests + Transmission speed.
   #   8. declarative (bot/declarative.py): users from local.searcharr.users, requests from arr tags.
   #   9. commandMenu (bot/command_menu.py): Telegram command menu set at startup (setMyCommands).
-  #  10. Never logs secrets (arr keys sent as X-Api-Key, log records redacted); exits if an enabled arr
-  #      is unreachable at start (systemd restarts it) instead of disabling movies/series for the run.
+  #  10. Never logs secrets (arr keys sent as X-Api-Key, log records redacted); waits up to 2 min for an enabled arr
+  #      at start (then exits; systemd restarts it) instead of disabling movies/series for the run.
   searcharr = pkgs.python3Packages.buildPythonApplication rec {
     pname = "searcharr";
     version = "3.4.0";
