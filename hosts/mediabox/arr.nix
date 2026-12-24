@@ -4,6 +4,7 @@
   # They MUST use /srv/media/... paths (not the two separate /mnt/MediaLibrary1TB/* binds: EXDEV).
   # NOTE for the 4TB re-add (disko.nix): Transmission/ and Media/ must stay on ONE filesystem
   # and ONE subvolume, or hardlinks break.
+  secretLines = "~(?i)(api_?key|passkey|token)=[^&\\s]";
   arrCommon = {
     group = "media";
     settings.auth = {
@@ -39,6 +40,13 @@ in {
   # UI "Restart" exits cleanly; on-failure would leave the service down.
   systemd.services.radarr.serviceConfig.Restart = lib.mkForce "always";
   systemd.services.sonarr.serviceConfig.Restart = lib.mkForce "always";
+
+  # Secrets never reach the journal: the arrs log failed indexer URLs with Prowlarr's apikey= in them
+  # (Sonarr did, 69 lines by 2026-12-24), searcharr did with the arr keys. journald drops such lines.
+  systemd.services.radarr.serviceConfig.LogFilterPatterns = secretLines;
+  systemd.services.sonarr.serviceConfig.LogFilterPatterns = secretLines;
+  systemd.services.prowlarr.serviceConfig.LogFilterPatterns = secretLines;
+  systemd.services.searcharr.serviceConfig.LogFilterPatterns = secretLines;
 
   # LAN only on lan0; tailscale0 is already trusted. No tunnel hostname.
   networking.firewall.interfaces.lan0.allowedTCPPorts = [7878 8989];
