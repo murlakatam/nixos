@@ -34,6 +34,8 @@ arr-tools radarr.manual-import.scan --folder /srv/media/Transmission/complete/<t
 
 ```sh
 arr-tools radarr.manual-import --movie 27 --folder <dir> --file <path from the scan> [--file ...]
+arr-tools radarr.import-stuck [--dry-run]   # finished grabs stuck on "Unable to parse file" -> the movie Radarr
+                                       # grabbed them for (no file yet, one video). A timer runs it 09:00-20:50
 arr-tools radarr.rescan --movie 27
 arr-tools radarr.delete-movie --id 27 --title "Exact Radarr Title"  # DELETES the files too; only when the user says so
 arr-tools radarr.add-movie --tmdb <tmdbId> --profile "HD - 720p/1080p" --root /srv/media/Media/Movies/Kids

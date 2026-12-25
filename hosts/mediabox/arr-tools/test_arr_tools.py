@@ -1,0 +1,69 @@
+"""Unit tests for arr_tools.py (no network). Run from anywhere:
+  nix shell nixpkgs#python3 -c python3 -B hosts/mediabox/arr-tools/test_arr_tools.py
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import arr_tools as a  # noqa: E402
+
+DIR = "/srv/media/Transmission/complete/radarr/"
+
+
+def record(mid=94, message="Unable to parse file", state="importPending"):
+    return {"movieId": mid, "title": "unfaithful.mkv", "downloadId": "AB", "trackedDownloadState": state,
+            "quality": {"quality": {"name": "HDTV-720p"}}, "languages": [{"id": 1}],
+            "statusMessages": [{"title": "unfaithful.mkv", "messages": [message]}]}
+
+
+class Radarr:
+    def __init__(self, records, has_file=False, rejections=("Unknown Movie",), videos=1):
+        self.records, self.has_file, self.posted = records, has_file, []
+        self.found = [{"path": f"{DIR}{i}.mkv", "rejections": [{"reason": x} for x in rejections]}
+                      for i in range(videos)]
+
+    def get(self, path, **params):
+        if path == "queue":
+            return {"records": self.records}
+        return self.found if path == "manualimport" else {"hasFile": self.has_file}
+
+    def post(self, path, body):
+        self.posted.append(body)
+        return {"id": 1}
+
+
+class ImportStuck(unittest.TestCase):
+    def run_op(self, *args, dry_run=None, **kw):
+        radarr = Radarr(*args, **kw)
+        return a.op_radarr_import_stuck(radarr, {"dry_run": dry_run}), radarr.posted
+
+    def test_imports_into_the_grabbed_movie(self):
+        out, posted = self.run_op([record()])
+        f = posted[0]["files"][0]
+        self.assertEqual((f["movieId"], f["downloadId"], f["path"]), (94, "AB", DIR + "0.mkv"))
+        self.assertEqual(f["quality"]["quality"]["name"], "HDTV-720p")
+        self.assertEqual(posted[0]["importMode"], "copy")
+        self.assertEqual(out[0]["command"], 1)
+
+    def test_dry_run_posts_nothing(self):
+        out, posted = self.run_op([record()], dry_run=True)
+        self.assertEqual((posted, out[0]["file"]), ([], DIR + "0.mkv"))
+
+    def test_leaves_other_items_alone(self):
+        by_id = "Found matching movie via grab history, but release was matched to movie by ID. Manual Import required."
+        for r in (record(message=by_id), record(mid=None), record(state="downloading"), record(state="importBlocked")):
+            self.assertEqual(self.run_op([r]), ([], []))
+
+    def test_skips(self):
+        for kw in ({"has_file": True}, {"videos": 2}, {"videos": 0}, {"rejections": ["Unknown Movie", "Sample"]}):
+            out, posted = self.run_op([record()], **kw)
+            self.assertEqual(posted, [])
+            self.assertIn("skipped", out[0])
+
+    def test_one_import_per_movie(self):
+        self.assertEqual(len(self.run_op([record(), record()])[1]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

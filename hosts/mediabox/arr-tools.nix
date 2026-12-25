@@ -75,6 +75,22 @@ in {
     };
   };
 
+  # Radarr never imports a grab whose file name it can't parse ("unfaithful.mkv"); this does, for the movie
+  # it grabbed it for. Daytime only: imports make Plex scan, and someone sleeps next to the box.
+  systemd.services.radarr-import-stuck = {
+    description = "Import finished Radarr grabs with unparseable file names";
+    after = ["arr-tools.service"];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "eugene"; # on ARR_TOOLS_USERS
+      ExecStart = "${arr-tools}/bin/arr-tools radarr.import-stuck";
+    };
+  };
+  systemd.timers.radarr-import-stuck = {
+    wantedBy = ["timers.target"];
+    timerConfig.OnCalendar = "*-*-* 09..20:00/10";
+  };
+
   # Skill for agents on this box (ops, examples, what is refused).
   home-manager.users.eugene.home.file.".claude/skills/arr-tools/SKILL.md".source = ./arr-tools/SKILL.md;
 }

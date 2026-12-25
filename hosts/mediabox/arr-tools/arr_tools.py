@@ -383,6 +383,50 @@ def op_radarr_manual_import(radarr, args):
     return command_view(radarr.post("command", body))
 
 
+UNPARSED = "unable to parse file"
+NAME_REJECTION = re.compile(r"(?i)unknown movie|unable to parse")
+
+
+def op_radarr_import_stuck(radarr, args):
+    """Import finished grabs Radarr holds back only because it can't parse the file name ("unfaithful.mkv"),
+    into the movie it grabbed them for. Only movies without a file, and only downloads with a single video.
+    Left to a person: releases matched by ID or not at all (Radarr isn't sure of the movie)."""
+    out, taken = [], set()
+    for r in radarr.get("queue", pageSize=500).get("records", []):
+        messages = [str(t).lower() for s in r.get("statusMessages") or [] for t in s.get("messages") or []]
+        mid = r.get("movieId")
+        if r.get("trackedDownloadState") != "importPending" or not mid or not r.get("downloadId"):
+            continue
+        if not messages or any(UNPARSED not in t for t in messages):
+            continue
+        item = pick(r, "movieId", "title")
+        out.append(item)
+        if mid in taken or radarr.get(f"movie/{mid}").get("hasFile"):
+            item["skipped"] = "movie already has a file"
+            continue
+        found = radarr.get("manualimport", downloadId=r["downloadId"], filterExistingFiles="true") or []
+        if len(found) != 1:
+            item["skipped"] = f"{len(found)} video files, expected 1"
+            continue
+        rejected = [x.get("reason") for x in found[0].get("rejections") or []
+                    if not NAME_REJECTION.search(str(x.get("reason")))]
+        if rejected:
+            item["skipped"] = f"rejected: {rejected}"
+            continue
+        taken.add(mid)
+        item["file"] = under(found[0].get("path"), IMPORT_ROOTS, "file")
+        if args.get("dry_run"):
+            continue
+        # quality/languages from the grabbed release: the file name has none
+        cmd = radarr.post("command", {"name": "ManualImport", "importMode": "copy", "files": [
+            {"path": found[0]["path"], "movieId": mid, "quality": r.get("quality"),
+             "languages": r.get("languages") or [], "releaseGroup": found[0].get("releaseGroup"),
+             "downloadId": r["downloadId"], "indexerFlags": found[0].get("indexerFlags", 0)}]})
+        item["command"] = cmd.get("id")
+        log(f"radarr.import-stuck movie {mid}: {item['file']}, command {cmd.get('id')}")
+    return out
+
+
 def op_radarr_rescan(radarr, args):
     return command_view(radarr.post("command", {"name": "RescanMovie", "movieId": positive_int(args, "movie")}))
 
@@ -1574,6 +1618,7 @@ OPS = {
     "transmission.list": ("transmission", op_transmission_list),
     "radarr.manual-import.scan": ("radarr", op_radarr_manual_import_scan),
     "radarr.manual-import": ("radarr", op_radarr_manual_import),
+    "radarr.import-stuck": ("radarr", op_radarr_import_stuck),
     "radarr.rescan": ("radarr", op_radarr_rescan),
     "radarr.delete-movie": ("radarr", op_radarr_delete_movie),
     "radarr.command": ("radarr", op_radarr_command),
@@ -1728,6 +1773,8 @@ def main():
     s.add_argument("--movie", type=int, required=True)
     s.add_argument("--folder", required=True, help="folder Radarr scans (as in manual-import.scan)")
     s.add_argument("--file", dest="files", action="append", required=True, help="file path from the scan (repeatable)")
+    s = sub.add_parser("radarr.import-stuck", help="import finished grabs whose file name Radarr cannot parse")
+    s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only show what it would import")
     s = sub.add_parser("radarr.rescan", help="rescan one movie's folder")
     s.add_argument("--movie", type=int, required=True)
     s = sub.add_parser("radarr.delete-movie", help="delete a movie from Radarr together with its files")
