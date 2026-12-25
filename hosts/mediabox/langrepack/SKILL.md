@@ -83,6 +83,6 @@ merge takes. A prefix sets every job whose id starts with it (later: a whole ser
 | `exempt` | on the exceptions list, never touched | `exempt` (by the user's decision) |
 | `rus_only` / `confirm_lang` | Russian, no Belarusian (waits for a baravik release) / languages untagged: not langrepack's job as is | ask the user (an untagged track that is Belarusian needs `enqueue --lang bel`; an existing job id is refused) |
 | `bel_found` | the weekly baravik re-check found a Belarusian release of a rus_only film (or season: `bases/<Series.S01>` in status) | timer downloads it in full (max 3 downloads at once) |
-| `base_download` | the baravik release is downloading; it becomes the new base, the library file gives the Russian track | timer; after the swap the baravik torrent seeds 30 days, then is removed |
+| `base_download` | the baravik release is downloading; it becomes the new base, the library file gives the Russian track | timer; after the swap the baravik torrent seeds 90 days, then is removed |
 
 Ask the user before exempting a job or choosing a donor file: those are their calls.

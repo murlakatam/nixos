@@ -3,7 +3,7 @@
 Slice 1 (sync proof): `probe FILE` and `merge BASE DONOR --out DIR`.
 Slice 4a: `enqueue FILE`, `status`, `step` (job files; donor search, add, audio-only fetch).
 Slice 4b: `work` (merge/retag, track order bel>rus>eng, library.swap, Plex scan), `choose JOB FILE`.
-Slice 4c: `tick --window daytime|always` (systemd timer as user langrepack; donors removed after 30 days).
+Slice 4c: `tick --window daytime|always` (systemd timer as user langrepack; donors removed once repacked).
 Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates (handles, no URLs).
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
@@ -2015,7 +2015,7 @@ def cmd_map(a):
 # --- belarusian later (slice 5d): rus_only titles are searched on baravik weekly; a hit becomes the new base and the
 # library file is the Russian donor (design 3.9). Films here; seasons in the next commit.
 
-BASE_SEED_DAYS = 30  # user rule: baravik torrents seed a month
+BASE_SEED_DAYS = 90  # user rule (2026-12-25): baravik torrents seed 90 days
 
 
 def bel_hits(j, season=None):
@@ -2154,7 +2154,7 @@ def cmd_recheck_bel(a):
 
 
 # --- tick (slice 4c): what the timer runs. step always (no CPU), cleanup, work only inside the window.
-# User rule (2026-12-08): only baravik torrents seed a month; donors go once the film is repacked.
+# User rule (2026-12-08): only baravik torrents seed (BASE_SEED_DAYS); donors go once the film is repacked.
 
 
 OVERRIDE = os.path.join(JOBS, ".override")  # epoch seconds: CPU work allowed outside the window until then

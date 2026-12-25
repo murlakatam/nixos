@@ -747,7 +747,7 @@ def library_links(t):
 
 COMPLETE = TRANSMISSION_ROOT + "/complete"
 BARAVIK = "baravik"  # case-insensitive substring of the indexer name in Radarr/Sonarr history
-BARAVIK_DAYS = 30
+BARAVIK_DAYS = 90  # was 30 until 2026-12-25
 RUTRACKER = "rutracker"  # same, for grabs that needn't seed at all (user rule 2026-12-25)
 RUTRACKER_HOST = re.compile(r"(?i)(^|\.)(t-ru\.org|rutracker\.(org|cc|net|nl))$")
 VIDEO_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts", ".mov", ".wmv", ".mpg", ".mpeg", ".webm", ".vob"}
@@ -1839,7 +1839,7 @@ def main():
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("transmission.remove", help="remove a torrent AND its data (none of its files may be hardlinked)")
     s.add_argument("--id", type=int, required=True)
-    s = sub.add_parser("transmission.retire", help="remove a torrent whose videos the library keeps: RuTracker at once, baravik after 30 days")
+    s = sub.add_parser("transmission.retire", help="remove a torrent whose videos the library keeps: RuTracker at once, baravik after 90 days")
     s.add_argument("--id", type=int, required=True)
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only check")
     s = sub.add_parser("library.swap", help="put a repacked file from repack/ in place of a library file")

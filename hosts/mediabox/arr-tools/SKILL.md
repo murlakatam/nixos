@@ -77,19 +77,20 @@ arr-tools transmission.select --id N --wanted 2,3 --unwanted 0,1
 arr-tools transmission.unlimit --id N           # now download the wanted files at full speed
 arr-tools transmission.nudge --id N             # stuck (e.g. 99% for hours): stop, start, reannounce
 arr-tools transmission.remove --id N            # when done and seeded: torrent AND its data
-arr-tools transmission.retire --id N [--dry-run] # library keeps its videos: RuTracker at once, baravik after 30 days
+arr-tools transmission.retire --id N [--dry-run] # library keeps its videos: RuTracker at once, baravik after 90 days
 ```
 
-Seeding rule (user, 2026-12-09, 2026-12-25): baravik grabs seed 30 days after finishing; RuTracker
-torrents don't seed: `retire` them once imported, unless a langrepack job still uses them (check first).
+Seeding rule (user, 2026-12-09, 2026-12-25): baravik grabs seed 90 days after finishing; RuTracker
+torrents don't seed: `retire` them once imported, unless a langrepack job still uses them. Anything with
+Belarusian audio or subtitles stays, whatever its source: the tool can't see tracks, so check with ffprobe first.
 
 - `retire` on a RuTracker torrent (by history, else by tracker host) works in complete/ and repack/, any age;
   every video must be hardlinked in the library. If none is, use `remove`.
 - `retire` on a baravik grab checks Radarr/Sonarr history (by torrent hash) for a baravik grab, and that every video file is
   the very file Radarr/Sonarr list as the library copy. The library keeps it; the torrent and its other
   files (.nfo, samples) go. A repacked film's original isn't the library copy: use `remove` for it after
-  its 30 days.
-- `remove` on a torrent outside repack/ also checks history: a baravik grab under 30 days is refused, and
+  its 90 days.
+- `remove` on a torrent outside repack/ also checks history: a baravik grab under 90 days is refused, and
   so is any torrent whose history can't be read.
 - `remove` works on any torrent under `/srv/media/Transmission` (donors in repack/, originals in
   complete/), but refuses if any of its files has more than 1 link (still in the library) or can't be
