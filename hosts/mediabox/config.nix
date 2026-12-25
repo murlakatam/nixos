@@ -157,6 +157,7 @@
     usbutils
     rsync
     tmux
+    jq
   ];
 
   # Graphics: Intel UHD 630 (Quick Sync) + NVIDIA GTX 1060 (Pascal)
