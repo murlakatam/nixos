@@ -835,7 +835,8 @@ def op_transmission_retire(seeding, args):
     """Remove a finished torrent whose videos the library keeps: a baravik grab from complete/ once it
     has seeded BARAVIK_DAYS, a RuTracker one from anywhere at once. Every video file must be the very
     file (inode) in the library (baravik: the one Radarr/Sonarr record), so the library keeps it; other
-    files (.nfo, samples...) go with the torrent. Unknown source = refuse."""
+    files (.nfo, samples...) go with the torrent. Unknown source = refuse. drop_unused (RuTracker only):
+    videos the library doesn't use may go too, as long as it keeps at least one."""
     tid = positive_int(args, "id")
     t = seeding.torrent(tid)
     d = t.get("downloadDir")
@@ -853,7 +854,10 @@ def op_transmission_retire(seeding, args):
     if baravik and age < BARAVIK_DAYS:
         raise OpError(f"torrent {tid} has seeded {int(age)} of {BARAVIK_DAYS} days")
     lib = seeding.library_inodes(o) if baravik else all_library_inodes()
-    held, videos = [], 0
+    drop = bool(args.get("drop_unused"))
+    if drop and baravik:
+        raise OpError("drop-unused is for RuTracker torrents only")
+    held, videos, unused = [], 0, []
     for f in t.get("files") or []:
         name = f.get("name", "")
         p = os.path.realpath(os.path.join(d, name))
@@ -863,21 +867,27 @@ def op_transmission_retire(seeding, args):
         try:
             st = os.lstat(p)
         except OSError as e:
-            held.append((name, f"cannot stat: {e.strerror}"))
+            if not (drop and isinstance(e, FileNotFoundError)):  # an unwanted file, never downloaded
+                held.append((name, f"cannot stat: {e.strerror}"))
             continue
         if not stat.S_ISREG(st.st_mode):
             held.append((name, "not a regular file"))
         elif os.path.splitext(name)[1].lower() in VIDEO_EXT:
-            videos += 1
-            if (st.st_dev, st.st_ino) not in lib:
+            if (st.st_dev, st.st_ino) in lib:
+                videos += 1
+            elif drop:
+                unused.append(name)
+            else:
                 held.append((name, "not the library copy"))
     if held or not videos:
-        raise OpError(f"torrent {tid} not retired: {held[:5] or 'no video files'}")
+        raise OpError(f"torrent {tid} not retired: {held[:5] or 'no video files in the library'}")
     result = {"id": tid, "name": t.get("name"), "indexer": o["indexer"] if o else "RuTracker (tracker host)", "seededDays": int(age),
               "videoFiles": videos, "dryRun": bool(args.get("dry_run"))}
+    if drop:
+        result["unusedVideos"] = unused
     if not result["dryRun"]:
         seeding.transmission.rpc("torrent-remove", {"ids": [tid], "delete-local-data": True})
-        log(f"transmission.retire {tid} ({result['indexer']}, {int(age)} days): library keeps {videos} video file(s)")
+        log(f"transmission.retire {tid} ({result['indexer']}, {int(age)} days): library keeps {videos} video file(s), {len(unused)} unused deleted")
     return result
 
 
@@ -1876,6 +1886,8 @@ def main():
     s = sub.add_parser("transmission.retire", help="remove a torrent whose videos the library keeps: RuTracker at once, baravik after 90 days")
     s.add_argument("--id", type=int, required=True)
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only check")
+    s.add_argument("--drop-unused", dest="drop_unused", action="store_true", default=None,
+                   help="RuTracker: also delete the torrent's videos the library doesn't use (it must keep at least one)")
     s = sub.add_parser("library.swap", help="put a repacked file from repack/ in place of a library file")
     s.add_argument("--old", required=True, help="file under /srv/media/Media")
     s.add_argument("--new", required=True, help="file under /srv/media/Transmission/repack (chmod 664)")

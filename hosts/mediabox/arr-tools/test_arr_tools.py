@@ -89,7 +89,7 @@ class History:
 
 
 class Retire(unittest.TestCase):
-    def retire(self, indexer=None, host="bt4.t-ru.org", linked=True, percent=1, dry_run=None):
+    def retire(self, indexer=None, host="bt4.t-ru.org", linked=True, percent=1, dry_run=None, drop=None, extra=()):
         with tempfile.TemporaryDirectory() as root:
             down, lib = root + "/Transmission/repack", root + "/Media"
             os.makedirs(down)
@@ -97,13 +97,15 @@ class Retire(unittest.TestCase):
             open(down + "/film.mkv", "w").close()
             if linked:
                 os.link(down + "/film.mkv", lib + "/Film.mkv")
-            tr = Transmission({"id": 7, "name": "film.mkv", "downloadDir": down, "files": [{"name": "film.mkv"}],
+            open(down + "/unused.mkv", "w").close()
+            files = [{"name": n} for n in ("film.mkv", *extra)]
+            tr = Transmission({"id": 7, "name": "film.mkv", "downloadDir": down, "files": files,
                                "hashString": "A" * 40, "doneDate": time.time() - 60, "percentDone": percent}, host)
             seeding = a.Seeding(tr, History(indexer), History(None))
             with mock.patch.multiple(a, TRANSMISSION_ROOT=root + "/Transmission", LIBRARY=lib,
                                      COMPLETE=root + "/Transmission/complete"):
                 try:
-                    return a.op_transmission_retire(seeding, {"id": 7, "dry_run": dry_run}), tr.removed
+                    return a.op_transmission_retire(seeding, {"id": 7, "dry_run": dry_run, "drop_unused": drop}), tr.removed
                 except a.OpError as e:
                     return str(e), tr.removed
 
@@ -115,6 +117,18 @@ class Retire(unittest.TestCase):
 
     def test_dry_run_removes_nothing(self):
         self.assertEqual(self.retire(dry_run=True)[1], [])
+
+    def test_drop_unused(self):
+        extra = ("unused.mkv", "never-downloaded.mkv")
+        self.assertEqual(self.retire(extra=extra)[1], [])  # refused without the option
+        out, removed = self.retire(extra=extra, drop=True)
+        self.assertEqual((out["videoFiles"], out["unusedVideos"], removed), (1, ["unused.mkv"], [7]))
+        self.assertEqual(self.retire(extra=extra, drop=True, linked=False)[1], [])  # library uses none
+        self.assertIn("RuTracker torrents only", self.retire_baravik_drop())
+
+    def retire_baravik_drop(self):
+        with mock.patch.object(a, "BARAVIK_DAYS", 0), mock.patch.object(a, "in_root", return_value=True):
+            return self.retire(indexer="Baravik (Prowlarr)", drop=True)[0]
 
     def test_refuses(self):
         for kw, why in (({"linked": False}, "not the library copy"), ({"percent": 0.9}, "not finished"),

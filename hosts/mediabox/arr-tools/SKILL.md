@@ -85,7 +85,8 @@ torrents don't seed: `retire` them once imported, unless a langrepack job still 
 Belarusian audio or subtitles stays, whatever its source: the tool can't see tracks, so check with ffprobe first.
 
 - `retire` on a RuTracker torrent (by history, else by tracker host) works in complete/ and repack/, any age;
-  every video must be hardlinked in the library. If none is, use `remove`.
+  every video must be hardlinked in the library. If none is, use `remove`. If only some are, `--drop-unused` deletes
+  the others for good: `--dry-run` lists them (`unusedVideos`); get the user's yes first.
 - `retire` on a baravik grab checks Radarr/Sonarr history (by torrent hash) for a baravik grab, and that every video file is
   the very file Radarr/Sonarr list as the library copy. The library keeps it; the torrent and its other
   files (.nfo, samples) go. A repacked film's original isn't the library copy: use `remove` for it after
