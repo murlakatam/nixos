@@ -18,6 +18,7 @@ import os
 import pwd
 import re
 import secrets
+import shutil
 import socket
 import socketserver
 import stat
@@ -1636,6 +1637,38 @@ def op_sonarr_replace(m, args):
     return {"series": sid, "old": {"path": old, "keptAt": backup}, "new": new, "plex": scans}
 
 
+EXTRA_KINDS = ("Behind The Scenes", "Deleted Scenes", "Featurettes", "Interviews", "Shorts", "Trailers")
+
+
+def op_library_add_extra(m, args):
+    """Copy a video from a download into <Radarr movie folder>/<kind>/: Plex shows it as an extra of the film,
+    and Radarr's scan skips these folders. A copy: complete/ is another (read-only) mount here, so no hardlink."""
+    src, _ = real_file(args.get("file"), TRANSMISSION_ROOT, "file")
+    if os.path.splitext(src)[1].lower() not in VIDEO_EXT:
+        raise OpError("file must be a video")
+    kind = args.get("kind")
+    if kind not in EXTRA_KINDS:
+        raise OpError(f"unknown kind {kind!r}; known: {', '.join(EXTRA_KINDS)}")
+    movie = under(m.radarr.get(f"movie/{positive_int(args, 'movie')}").get("path"), (LIBRARY,), "movie folder")
+    if not os.path.isdir(movie):
+        raise OpError(f"no such folder: {movie}")
+    d = os.path.join(movie, kind)
+    dst, tmp = os.path.join(d, os.path.basename(src)), os.path.join(d, f".arr-extra-{secrets.token_hex(4)}.tmp")
+    if os.path.lexists(dst):
+        raise OpError(f"already exists: {dst}")
+    try:
+        os.makedirs(d, exist_ok=True)
+        shutil.copyfile(src, tmp)
+        os.link(tmp, dst)  # unlike rename, never overwrites
+    except OSError as e:
+        raise OpError(f"copy failed: {e.strerror}")
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+    log(f"library.add-extra: {src} -> {dst}")
+    return {"extra": dst, "plex": op_plex_scan(m.plex, {"path": movie})}
+
+
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
     "radarr.lookup": ("radarr", op_radarr_lookup),
@@ -1666,6 +1699,7 @@ OPS = {
     "radarr.move": ("mover", op_radarr_move),
     "sonarr.move": ("mover", op_sonarr_move),
     "library.rename": ("mover", op_library_rename),
+    "library.add-extra": ("mover", op_library_add_extra),
     "library.purge-replaced": ("library", op_library_purge_replaced),
     "sonarr.series": ("sonarr", op_sonarr_series),
     "sonarr.lookup": ("sonarr", op_sonarr_lookup),
@@ -1855,6 +1889,10 @@ def main():
     s.add_argument("--old", required=True, help="under /srv/media/Media")
     s.add_argument("--new", required=True, help="under /srv/media/Media; must not exist (parents are created)")
     s.add_argument("--series", type=int, help="Sonarr series id: new may be inside its folder (an episode file); Sonarr rescans")
+    s = sub.add_parser("library.add-extra", help="copy a downloaded video into a movie's folder as a Plex extra")
+    s.add_argument("--movie", type=int, required=True, help="Radarr's movie id")
+    s.add_argument("--file", required=True, help="video under /srv/media/Transmission")
+    s.add_argument("--kind", required=True, choices=EXTRA_KINDS)
     s = sub.add_parser("library.purge-replaced", help="delete repack/.replaced/<date>/ older than 7 days")
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only report")
     s = sub.add_parser("sonarr.series", help="series already in Sonarr")

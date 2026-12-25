@@ -191,6 +191,14 @@ arr-tools library.rename --old "/srv/media/Media/TV Shows/Kids/Мама Му і 
 - For Plex: TV as `Show (Year) {tvdb-N}/Season 01/Show - S01E01 - Title.ext` (Specials = `Season 00`),
   movies as `Title (Year) {tmdb-N}/<file>`; or keep the name and use plex.match (movies).
 
+## Extras (trailers, making-of)
+
+```sh
+arr-tools library.add-extra --movie 104 --kind "Trailers" --file "/srv/media/Transmission/complete/radarr/<dir>/<file>.mkv"
+```
+
+- Copies it to `<movie folder>/<kind>/` (kinds: see --help); Plex titles the extra after the file name. Never overwrites.
+
 ## Library swap (repack in place)
 
 ```sh

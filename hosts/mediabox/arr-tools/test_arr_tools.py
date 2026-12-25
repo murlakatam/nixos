@@ -125,5 +125,27 @@ class Retire(unittest.TestCase):
             self.assertIn(why, out)
 
 
+class AddExtra(unittest.TestCase):
+    def test_copies_once_and_only_known_kinds(self):
+        with tempfile.TemporaryDirectory() as root:
+            down, movie = root + "/Transmission", root + "/Media/Film (2012)"
+            os.makedirs(down)
+            os.makedirs(movie)
+            with open(down + "/t.mkv", "w") as f:
+                f.write("video")
+            m = mock.Mock()
+            m.radarr.get.return_value = {"path": movie}
+            args = {"movie": 1, "file": down + "/t.mkv", "kind": "Trailers"}
+            with mock.patch.multiple(a, TRANSMISSION_ROOT=down, LIBRARY=root + "/Media", op_plex_scan=mock.Mock()):
+                out = a.op_library_add_extra(m, args)
+                with open(movie + "/Trailers/t.mkv") as f:
+                    self.assertEqual(f.read(), "video")
+                self.assertEqual(out["extra"], movie + "/Trailers/t.mkv")
+                self.assertEqual(os.listdir(movie + "/Trailers"), ["t.mkv"])  # no temp file left
+                for bad in (args, {**args, "kind": "../x"}, {**args, "file": movie + "/Trailers/t.mkv"}):
+                    with self.assertRaises(a.OpError):
+                        a.op_library_add_extra(m, bad)
+
+
 if __name__ == "__main__":
     unittest.main()
