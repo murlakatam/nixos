@@ -3,7 +3,10 @@
 """
 import os
 import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import arr_tools as a  # noqa: E402
@@ -63,6 +66,63 @@ class ImportStuck(unittest.TestCase):
 
     def test_one_import_per_movie(self):
         self.assertEqual(len(self.run_op([record(), record()])[1]), 1)
+
+
+class Transmission:
+    def __init__(self, torrent, host):
+        self.torrent, self.host, self.removed = torrent, host, []
+
+    def rpc(self, method, arguments):
+        if method == "torrent-remove":
+            self.removed += arguments["ids"]
+        if arguments.get("fields") == ["trackers"]:
+            return {"torrents": [{"trackers": [{"announce": f"http://{self.host}/ann?pk=SECRET"}]}]}
+        return {"torrents": [self.torrent]}
+
+
+class History:
+    def __init__(self, indexer):
+        self.indexer = indexer
+
+    def get(self, path, **params):
+        return {"records": [{"eventType": "grabbed", "data": {"indexer": self.indexer}}] if self.indexer else []}
+
+
+class Retire(unittest.TestCase):
+    def retire(self, indexer=None, host="bt4.t-ru.org", linked=True, percent=1, dry_run=None):
+        with tempfile.TemporaryDirectory() as root:
+            down, lib = root + "/Transmission/repack", root + "/Media"
+            os.makedirs(down)
+            os.makedirs(lib)
+            open(down + "/film.mkv", "w").close()
+            if linked:
+                os.link(down + "/film.mkv", lib + "/Film.mkv")
+            tr = Transmission({"id": 7, "name": "film.mkv", "downloadDir": down, "files": [{"name": "film.mkv"}],
+                               "hashString": "A" * 40, "doneDate": time.time() - 60, "percentDone": percent}, host)
+            seeding = a.Seeding(tr, History(indexer), History(None))
+            with mock.patch.multiple(a, TRANSMISSION_ROOT=root + "/Transmission", LIBRARY=lib,
+                                     COMPLETE=root + "/Transmission/complete"):
+                try:
+                    return a.op_transmission_retire(seeding, {"id": 7, "dry_run": dry_run}), tr.removed
+                except a.OpError as e:
+                    return str(e), tr.removed
+
+    def test_rutracker_goes_at_once(self):
+        for kw in ({"indexer": "RuTracker.org (Prowlarr)", "host": "x.org"}, {}):  # by history, by tracker host
+            out, removed = self.retire(**kw)
+            self.assertEqual((out["videoFiles"], removed), (1, [7]))
+            self.assertNotIn("SECRET", str(out))
+
+    def test_dry_run_removes_nothing(self):
+        self.assertEqual(self.retire(dry_run=True)[1], [])
+
+    def test_refuses(self):
+        for kw, why in (({"linked": False}, "not the library copy"), ({"percent": 0.9}, "not finished"),
+                        ({"host": "opentrackr.org"}, "neither"), ({"host": "not-t-ru.org"}, "neither"),
+                        ({"indexer": "anibel"}, "neither"), ({"indexer": "Baravik (Prowlarr)"}, "not under")):
+            out, removed = self.retire(**kw)
+            self.assertEqual(removed, [])
+            self.assertIn(why, out)
 
 
 if __name__ == "__main__":

@@ -748,6 +748,8 @@ def library_links(t):
 COMPLETE = TRANSMISSION_ROOT + "/complete"
 BARAVIK = "baravik"  # case-insensitive substring of the indexer name in Radarr/Sonarr history
 BARAVIK_DAYS = 30
+RUTRACKER = "rutracker"  # same, for grabs that needn't seed at all (user rule 2026-12-25)
+RUTRACKER_HOST = re.compile(r"(?i)(^|\.)(t-ru\.org|rutracker\.(org|cc|net|nl))$")
 VIDEO_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts", ".mov", ".wmv", ".mpg", ".mpeg", ".webm", ".vob"}
 TORRENT_FIELDS = ["id", "name", "downloadDir", "files", "hashString", "doneDate", "percentDone"]
 
@@ -774,6 +776,15 @@ class Seeding:
                 return {"arr": arr, "indexer": str((recs[0].get("data") or {}).get("indexer") or ""), "records": recs}
         return None
 
+    def is_rutracker(self, t, o):
+        """By the indexer in the history; without one (added by hand), by its tracker hosts."""
+        if o:
+            return RUTRACKER in o["indexer"].lower()
+        ts = self.transmission.rpc("torrent-get", {"ids": [t["id"]], "fields": ["trackers"]}).get("torrents") or [{}]
+        # hosts only, compared here: an announce URL carries the passkey
+        hosts = [urllib.parse.urlsplit(str(x.get("announce"))).hostname or "" for x in ts[0].get("trackers") or []]
+        return any(RUTRACKER_HOST.search(h) for h in hosts)
+
     def library_inodes(self, o):
         """(dev, ino) of the files Radarr/Sonarr record as the library copy for this grab."""
         paths = []
@@ -795,6 +806,21 @@ class Seeding:
         return out
 
 
+def all_library_inodes():
+    """(dev, ino) of every file in the library."""
+    def fail(e):
+        raise OpError(f"cannot read the library: {e.strerror}")
+    out = set()
+    for d, _, files in os.walk(LIBRARY, onerror=fail):
+        for f in files:
+            try:
+                st = os.lstat(os.path.join(d, f))
+            except FileNotFoundError:
+                continue  # renamed or replaced meanwhile
+            out.add((st.st_dev, st.st_ino))
+    return out
+
+
 def done_days(t):
     d = t.get("doneDate") or 0
     return (time.time() - d) / 86400 if d > 0 and t.get("percentDone") == 1 else None
@@ -805,24 +831,27 @@ def is_baravik(o):
 
 
 def op_transmission_retire(seeding, args):
-    """Remove a finished baravik grab from complete/ once it has seeded BARAVIK_DAYS. Every video
-    file must be the very file (inode) Radarr/Sonarr record as the library copy, so the library
-    keeps it; other files (.nfo, samples...) go with the torrent."""
+    """Remove a finished torrent whose videos the library keeps: a baravik grab from complete/ once it
+    has seeded BARAVIK_DAYS, a RuTracker one from anywhere at once. Every video file must be the very
+    file (inode) in the library (baravik: the one Radarr/Sonarr record), so the library keeps it; other
+    files (.nfo, samples...) go with the torrent. Unknown source = refuse."""
     tid = positive_int(args, "id")
     t = seeding.torrent(tid)
     d = t.get("downloadDir")
-    if not isinstance(d, str) or not in_root(os.path.realpath(d), os.path.realpath(COMPLETE)):
-        raise OpError(f"torrent {tid} is not under {COMPLETE}")
     o = seeding.origin(t)
-    if not is_baravik(o):
-        raise OpError(f"torrent {tid} is not a baravik grab (indexer: {o['indexer'] if o else 'no history'}); "
-                      "use transmission.remove")
+    baravik = is_baravik(o)
+    if not baravik and not seeding.is_rutracker(t, o):
+        raise OpError(f"torrent {tid} is neither a baravik grab nor from RuTracker "
+                      f"(indexer: {o['indexer'] if o else 'no history'}); use transmission.remove")
+    root = COMPLETE if baravik else TRANSMISSION_ROOT
+    if not isinstance(d, str) or not in_root(os.path.realpath(d), os.path.realpath(root)):
+        raise OpError(f"torrent {tid} is not under {root}")
     age = done_days(t)
     if age is None:
         raise OpError(f"torrent {tid} has not finished downloading")
-    if age < BARAVIK_DAYS:
+    if baravik and age < BARAVIK_DAYS:
         raise OpError(f"torrent {tid} has seeded {int(age)} of {BARAVIK_DAYS} days")
-    lib = seeding.library_inodes(o)
+    lib = seeding.library_inodes(o) if baravik else all_library_inodes()
     held, videos = [], 0
     for f in t.get("files") or []:
         name = f.get("name", "")
@@ -840,14 +869,14 @@ def op_transmission_retire(seeding, args):
         elif os.path.splitext(name)[1].lower() in VIDEO_EXT:
             videos += 1
             if (st.st_dev, st.st_ino) not in lib:
-                held.append((name, f"not the library copy {o['arr'].name} records"))
+                held.append((name, "not the library copy"))
     if held or not videos:
         raise OpError(f"torrent {tid} not retired: {held[:5] or 'no video files'}")
-    result = {"id": tid, "name": t.get("name"), "indexer": o["indexer"], "seededDays": int(age),
+    result = {"id": tid, "name": t.get("name"), "indexer": o["indexer"] if o else "RuTracker (tracker host)", "seededDays": int(age),
               "videoFiles": videos, "dryRun": bool(args.get("dry_run"))}
     if not result["dryRun"]:
         seeding.transmission.rpc("torrent-remove", {"ids": [tid], "delete-local-data": True})
-        log(f"transmission.retire {tid} ({o['indexer']}, {int(age)} days): library keeps {videos} video file(s)")
+        log(f"transmission.retire {tid} ({result['indexer']}, {int(age)} days): library keeps {videos} video file(s)")
     return result
 
 
@@ -1810,7 +1839,7 @@ def main():
     s.add_argument("--id", type=int, required=True)
     s = sub.add_parser("transmission.remove", help="remove a torrent AND its data (none of its files may be hardlinked)")
     s.add_argument("--id", type=int, required=True)
-    s = sub.add_parser("transmission.retire", help="remove a baravik grab from complete/ after 30 days (library keeps it)")
+    s = sub.add_parser("transmission.retire", help="remove a torrent whose videos the library keeps: RuTracker at once, baravik after 30 days")
     s.add_argument("--id", type=int, required=True)
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only check")
     s = sub.add_parser("library.swap", help="put a repacked file from repack/ in place of a library file")

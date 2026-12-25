@@ -77,13 +77,15 @@ arr-tools transmission.select --id N --wanted 2,3 --unwanted 0,1
 arr-tools transmission.unlimit --id N           # now download the wanted files at full speed
 arr-tools transmission.nudge --id N             # stuck (e.g. 99% for hours): stop, start, reannounce
 arr-tools transmission.remove --id N            # when done and seeded: torrent AND its data
-arr-tools transmission.retire --id N [--dry-run] # baravik grab in complete/, finished 30+ days ago
+arr-tools transmission.retire --id N [--dry-run] # library keeps its videos: RuTracker at once, baravik after 30 days
 ```
 
-Seeding rule (user, 2026-12-09): baravik grabs seed 30 days after finishing; every other torrent goes
-once its film is repacked.
+Seeding rule (user, 2026-12-09, 2026-12-25): baravik grabs seed 30 days after finishing; RuTracker
+torrents don't seed: `retire` them once imported, unless a langrepack job still uses them (check first).
 
-- `retire` checks Radarr/Sonarr history (by torrent hash) for a baravik grab, and that every video file is
+- `retire` on a RuTracker torrent (by history, else by tracker host) works in complete/ and repack/, any age;
+  every video must be hardlinked in the library. If none is, use `remove`.
+- `retire` on a baravik grab checks Radarr/Sonarr history (by torrent hash) for a baravik grab, and that every video file is
   the very file Radarr/Sonarr list as the library copy. The library keeps it; the torrent and its other
   files (.nfo, samples) go. A repacked film's original isn't the library copy: use `remove` for it after
   its 30 days.
