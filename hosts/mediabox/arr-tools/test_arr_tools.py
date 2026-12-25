@@ -68,6 +68,21 @@ class ImportStuck(unittest.TestCase):
         self.assertEqual(len(self.run_op([record(), record()])[1]), 1)
 
 
+class ManualImport(unittest.TestCase):
+    def posted_id(self, output):
+        radarr = Radarr([{"downloadId": "AB", "outputPath": output}])
+        a.op_radarr_manual_import(radarr, {"movie": 85, "folder": DIR, "files": [DIR + "0.mkv"]})
+        return radarr.posted[0]["files"][0]["downloadId"]
+
+    def test_names_the_download_the_file_came_from(self):
+        self.assertEqual(self.posted_id(DIR + "0.mkv"), "AB")
+        self.assertEqual(self.posted_id(DIR), "AB")
+
+    def test_no_download_for_other_files(self):
+        for output in (DIR + "0", DIR + "1.mkv", "", None, "/srv/media/Transmission/complete"):
+            self.assertIsNone(self.posted_id(output))
+
+
 class Transmission:
     def __init__(self, torrent, host):
         self.torrent, self.host, self.removed = torrent, host, []

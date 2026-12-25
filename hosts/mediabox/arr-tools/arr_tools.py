@@ -363,6 +363,16 @@ def op_radarr_manual_import_scan(radarr, args):
     return out
 
 
+def queue_download_id(records, path):
+    """The download a file belongs to: a folder scan doesn't say. Without it Radarr has no import on record
+    for the torrent, and a torrent it didn't grab returns to the queue as "Movie title mismatch"."""
+    for r in records:
+        out = os.path.normpath(r.get("outputPath") or "/")
+        if out != "/" and out not in IMPORT_ROOTS and (path == out or path.startswith(out + "/")):
+            return r.get("downloadId")
+    return None
+
+
 def op_radarr_manual_import(radarr, args):
     """Import files Radarr itself found in the folder: quality/languages come from its scan,
     never from the caller. Copy mode = hardlink on the same filesystem (torrent keeps seeding)."""
@@ -376,10 +386,11 @@ def op_radarr_manual_import(radarr, args):
     missing = [f for f in wanted if f not in found]
     if missing:
         raise OpError(f"not in Radarr's scan of the folder (already imported, or not a video?): {missing}")
+    queue = radarr.get("queue", pageSize=500, includeUnknownMovieItems="true").get("records", [])
     body = {"name": "ManualImport", "importMode": "copy", "files": [
         {"path": found[f]["path"], "movieId": movie, "quality": found[f].get("quality"),
          "languages": found[f].get("languages") or [], "releaseGroup": found[f].get("releaseGroup"),
-         "downloadId": found[f].get("downloadId"), "indexerFlags": found[f].get("indexerFlags", 0)}
+         "downloadId": found[f].get("downloadId") or queue_download_id(queue, f), "indexerFlags": found[f].get("indexerFlags", 0)}
         for f in wanted]}
     return command_view(radarr.post("command", body))
 
