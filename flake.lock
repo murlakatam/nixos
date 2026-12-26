@@ -27,16 +27,15 @@
         ]
       },
       "locked": {
-        "lastModified": 1797558586,
-        "narHash": "sha256-C0BqjvV/Q0YXbWXJMDY3Rnfw5g/ZBh82seWxdJ7Lmgc=",
-        "owner": "murlakatam",
+        "lastModified": 1798244806,
+        "narHash": "sha256-coCVWSxjM8Rz2XQvd4irzLyi9z4f7j/aSCEisH2mcwM=",
+        "owner": "stopthatnoise",
         "repo": "belloc",
-        "rev": "11ab64bf98a6e079456ba97961348224d7181c41",
+        "rev": "8a35a8bb015d8c1cde5a0208d75c62a9bcffb41a",
         "type": "github"
       },
       "original": {
-        "owner": "murlakatam",
-        "ref": "nix-flake",
+        "owner": "stopthatnoise",
         "repo": "belloc",
         "type": "github"
       }

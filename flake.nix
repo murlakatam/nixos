@@ -68,9 +68,9 @@
       url = "github:dzedahey/steam-pa-belarusku";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # belloc: launcher for Belarusian game translations (fork branch with the Nix flake).
+    # belloc: launcher for Belarusian game translations (upstream flake).
     belloc = {
-      url = "github:murlakatam/belloc/nix-flake";
+      url = "github:stopthatnoise/belloc";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Hex voice dictation; compiles from source, so pinned (and its own nixpkgs kept) to avoid rebuilds.
