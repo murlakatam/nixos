@@ -116,6 +116,9 @@
       report=$rt/opencode-report.sock
       [ ! -S "$report" ] || args+=(--bind "$report" "$report")
       args+=(--unsetenv HC_TERMINAL_ID --setenv OPENCODE_REPORT_SOCK "$report")
+      # Who is reporting. opencode gives each session's shells the environment of the TUI it is open in.
+      # shortcut: a session no TUI has opened (a subagent) gets the tab that started the service.
+      args+=(--setenv OPENCODE_REPORT_FROM "''${HC_TERMINAL_ID-}")
       args+=(--setenv PATH "${hcShim}/bin:$caller_path")
       for f in "$HOME"/.ssh/known_hosts "$HOME"/.ssh/*.pub; do args+=(--ro-bind-try "$f" "$f"); done
       for d in /tmp/ssh-*; do [ ! -d "$d" ] || args+=(--tmpfs "$d"); done

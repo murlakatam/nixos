@@ -27,7 +27,8 @@
     [ $# -ge 2 ] || { echo "usage: report <laptop terminal> <text>" >&2; exit 2; }
     target=''${1#proartp16/}
     shift
-    out=$(printf '%s\n%s' "$target" "$*" |
+    from=''${HC_TERMINAL_ID:-''${OPENCODE_REPORT_FROM-}} # the second one inside the opencode sandbox
+    out=$(printf '%s\n' "$target" ''${from:+"from=$from"} "$*" |
       ${pkgs.coreutils}/bin/head -c 4000 |
       ${pkgs.socat}/bin/socat -t 60 - TCP4:proartp16.tail328048.ts.net:7717,connect-timeout=10)
     echo "$out"

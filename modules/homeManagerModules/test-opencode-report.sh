@@ -35,4 +35,19 @@ for from in 100.0.0.3 ''; do
 done
 case "$(REMOTE_ADDR=100.0.0.2 run m/t5 hi)" in refused*) ;; *) echo "accepted: m/t5"; exit 1 ;; esac
 [ "$(wc -l <"$d/sent")" = 2 ]
+
+# The sender's terminal, with its tab name when hc lists it. Never a way to other targets.
+sed -i 's|{"address":"t3",|{"address":"mediabox/t3r","where":"artifactory / 1","agent":"opencode","state":"live","status":"idle"},&|' "$d/hc"
+export REMOTE_ADDR=100.0.0.2
+sent() {
+  [ "$(run t1 "$1")" = sent ] && [ "$(tail -n1 "$d/sent")" = "t1|$2" ] || { echo "wrong: $(tail -n1 "$d/sent")"; exit 1; }
+}
+sent 'from=t3r\nhi\nthere' '[report from mediabox: artifactory / 1, t3r] hi there'
+sent 'from=t9\nhi' '[report from mediabox: t9] hi'
+sent 'from=t3r] !x\nhi' '[report from mediabox] from=t3r] !x hi'
+sent 'from=m/t5\nhi' '[report from mediabox] from=m/t5 hi'
+sent 'hi\nfrom=t3r' '[report from mediabox] hi from=t3r'
+n=$(wc -l <"$d/sent")
+case "$(run mediabox/t3r 'from=t3r\nhi')" in refused*) ;; *) echo "accepted: mediabox/t3r"; exit 1 ;; esac
+[ "$(wc -l <"$d/sent")" = "$n" ]
 echo ok
