@@ -10,6 +10,7 @@
     ./emoji.nix
     ./zed.nix
     ./opencode.nix
+    ./opencode-hooks
     ./vscode.nix
     ./ccstatusline
     ./claude-skills.nix
