@@ -5,12 +5,36 @@
 # are ported here.
 {
   config,
-  inputs,
   lib,
   pkgs,
   ...
 }: let
   perms = config.ai.permissions;
+
+  # shortcut: built from source for the resume report (OSC 7577) that lets hc bring a
+  # session back; drop when anomalyco/opencode#66586 is released and use llm-agents' opencode.
+  opencode = pkgs.opencode.overrideAttrs (final: prev: {
+    version = "2.6.7";
+    src = pkgs.fetchFromGitHub {
+      owner = "anomalyco";
+      repo = "opencode";
+      tag = "v${final.version}";
+      hash = "sha256-pkiPyOek0zTL6rzXarDC2mvJOozJckXx/H6IpHxELoc=";
+    };
+    bunDeps = prev.bunDeps.overrideAttrs {
+      inherit (final) version src;
+      outputHash = "sha256-7kLQ0Jzj/itC3SIMnw899GAYEfnXFN37RNgq3cadj7g=";
+    };
+    # The web UI needs its own toolchain; only `opencode web` misses it.
+    buildPhase = lib.replaceStrings ["--skip-install"] ["--skip-install --skip-web-ui"] prev.buildPhase;
+    patches = [
+      (pkgs.fetchpatch {
+        url = "https://github.com/anomalyco/opencode/commit/3728e6a53cf2928b05450c2de2528e6893975edc.patch";
+        includes = ["packages/cli/src/*" "packages/tui/src/*"];
+        hash = "sha256-HWkPj6+tvHyQYIShzb5vtuN7HZbdaPHxypGkR8//INw=";
+      })
+    ];
+  });
 
   # opencode globs match the whole value and `*` crosses `/`. Paths inside the
   # project are relative to it, so `**/` and `~/` both become a leading `*`.
@@ -36,7 +60,7 @@
     ++ rawDenies
     ++ map (r: "shell:*${r}*") shellRoots;
 in {
-  home.packages = [inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.opencode];
+  home.packages = [opencode];
 
   xdg.configFile."opencode/opencode.json".text = builtins.toJSON {
     "$schema" = "https://opencode.ai/config.json";
