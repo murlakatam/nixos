@@ -178,6 +178,7 @@ in {
   # herdr flavours (private herdr-nix flake; setup skills: herdr-nix-app/-tui/-core).
   herdr-nix = {
     app.enable = true; # implies core: Claude resumes after reboot
+    app.defaultAgent = "opencode"; # herd-new and its keys; Claude: --agent claude
     tui.enable = true;
     tuicr.enable = true;
     machines = ["mediabox"];

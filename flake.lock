@@ -134,11 +134,11 @@
     },
     "herdr-nix": {
       "locked": {
-        "lastModified": 1798331911,
-        "narHash": "sha256-J9SguMskKhvR1rU/K2dSUwMSvqNWoHFKS3thWK6IeyU=",
+        "lastModified": 1798339609,
+        "narHash": "sha256-Ps6wsDER8a5lLWEn/7OenX5zjxU97/BhPO3wGdonCeQ=",
         "ref": "refs/heads/main",
-        "rev": "86cebc49b110cf8204468a98dfcf2e5793e86f97",
-        "revCount": 39,
+        "rev": "9f10365aac55d2c8e0a252db94e3a132f2acd402",
+        "revCount": 40,
         "type": "git",
         "url": "ssh://git@github.com/murlakatam/herdr-nix"
       },
