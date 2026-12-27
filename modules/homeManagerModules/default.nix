@@ -9,7 +9,7 @@
     ./flatpak.nix
     ./emoji.nix
     ./zed.nix
-    # ./opencode.nix
+    ./opencode.nix
     ./vscode.nix
     ./ccstatusline
     ./claude-skills.nix
