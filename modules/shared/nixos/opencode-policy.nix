@@ -57,6 +57,14 @@ in {
         resource = "shell:${p}";
         effect = "deny";
       })
-      shellDenies;
+      shellDenies
+      # A repo's `plugin.use` deny must not block the guard.
+      ++ [
+        {
+          action = "plugin.use";
+          resource = "/etc/opencode/plugins/secrets-guard.js";
+          effect = "allow";
+        }
+      ];
   };
 }

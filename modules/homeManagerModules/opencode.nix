@@ -34,6 +34,9 @@
       + ''
         substituteInPlace packages/core/src/plugin/internal.ts \
           --replace-fail 'ConfigPolicyPlugin.Plugin.id])' 'ConfigPolicyPlugin.Plugin.id, "secrets-guard"])'
+        # Repo plugin folders load before /etc and the first id wins, so only ours may use it.
+        substituteInPlace packages/core/src/plugin/supervisor.ts \
+          --replace-fail 'packages.set(operation.target, plugin)' 'if (plugin.id === "secrets-guard" && operation.target !== "/etc/opencode/plugins/secrets-guard.js") continue; packages.set(operation.target, plugin)'
       '';
     patches = [
       (pkgs.fetchpatch {
