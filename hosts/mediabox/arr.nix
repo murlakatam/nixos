@@ -37,6 +37,9 @@ in {
   # Created files/dirs are group-writable.
   systemd.services.radarr.serviceConfig.UMask = lib.mkForce "0002";
   systemd.services.sonarr.serviceConfig.UMask = lib.mkForce "0002";
+  # ...so the state dir itself must be closed: config.xml holds the API key and Sonarr rewrites it
+  # 664. nixpkgs gives Sonarr StateDirectory=sonarr (0755); Radarr's dataDir is already 0700.
+  systemd.services.sonarr.serviceConfig.StateDirectoryMode = "0700";
   # UI "Restart" exits cleanly; on-failure would leave the service down.
   systemd.services.radarr.serviceConfig.Restart = lib.mkForce "always";
   systemd.services.sonarr.serviceConfig.Restart = lib.mkForce "always";
@@ -61,5 +64,7 @@ in {
     "z '/srv/media/Media/TV Shows' 2775 root media -"
     "z '/srv/media/Media/TV Shows/Regular' 2775 root media -"
     "z '/srv/media/Media/TV Shows/Kids' 2775 root media -"
+    # Also on activation, not only at the next Sonarr start.
+    "z /var/lib/sonarr 0700 sonarr media -"
   ];
 }

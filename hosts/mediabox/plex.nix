@@ -74,6 +74,9 @@
   systemd.tmpfiles.rules = [
     "d /srv/media/Media 2775 root media -"
     "d /srv/media/Media/Audiobooks 2775 root media -"
+    # The library DBs are 644/664 and the module's preStart forces /var/lib/plex to 0755 on every
+    # start, so close the data dir below it (Plex keeps its mode; plex-settings runs as root).
+    "z '/var/lib/plex/Plex Media Server' 0700 plex plex -"
   ];
 
   # Cutover rsync (run by hand): exclude Cache and Codecs.
