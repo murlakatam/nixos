@@ -463,7 +463,8 @@ def client_request(summary):
     reply = ask("request " + clean_summary(summary) if summary else "request")
     print(reply, end="")
     m = re.match(rf"(?:requested|already waiting for approval of) ({SHA})", reply)
-    term = os.environ.get("HC_TERMINAL_ID")
+    # The opencode sandbox unsets HC_TERMINAL_ID; its `hc send` takes the second one.
+    term = os.environ.get("HC_TERMINAL_ID") or os.environ.get("OPENCODE_REPORT_FROM")
     if not m:
         return
     if term and shutil.which("hc"):
@@ -472,7 +473,7 @@ def client_request(summary):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"watching {m[1][:7]}: each state change arrives in this terminal ({term}) as [deploy] ...")
     else:
-        print("no HC_TERMINAL_ID or hc: poll `mediabox-deploy-bot status` yourself")
+        print("no terminal id or hc: poll `mediabox-deploy-bot status` yourself")
 
 
 def main():

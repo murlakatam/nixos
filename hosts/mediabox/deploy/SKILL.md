@@ -24,7 +24,7 @@ or `systemctl start mediabox-deploy@...` (polkit refuses that for you anyway).
    ```
    Without --summary the user sees the commit subjects instead. Tell your orchestrator a request is
    waiting.
-4. Wait for the outcome. Inside hc ($HC_TERMINAL_ID set) a detached watcher pastes each change into
+4. Wait for the outcome. Inside hc ($HC_TERMINAL_ID, or $OPENCODE_REPORT_FROM in opencode) a detached watcher pastes each change into
    your terminal, so you don't poll:
    ```
    [deploy] <sha7>: building: building, test-activating, health check…

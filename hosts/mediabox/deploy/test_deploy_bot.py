@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deploy_bot as b  # noqa: E402
@@ -223,6 +224,18 @@ class Watcher(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             b.watch(A, "t9", interval=0, limit=30)  # returns at once, asks nothing
         self.assertEqual(self.notes, [])
+
+    def test_request_watches_own_terminal(self):
+        b.SOCK = f"{self.d.name}/sock"
+        cases = [({"HC_TERMINAL_ID": "t1", "OPENCODE_REPORT_FROM": "t2"}, "t1"),
+                 ({"OPENCODE_REPORT_FROM": "t2"}, "t2"),  # inside the opencode sandbox
+                 ({"OPENCODE_REPORT_FROM": ""}, None)]
+        self.serve([f"requested {A}; waiting"] * len(cases))
+        for env, term in cases:
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(b.shutil, "which", return_value="hc"), \
+                    mock.patch.object(b.subprocess, "Popen") as popen, mock.patch("builtins.print"):
+                b.client_request("")
+            self.assertEqual(popen.call_args[0][0][-1] if popen.called else None, term)
 
 
 if __name__ == "__main__":

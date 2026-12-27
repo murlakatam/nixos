@@ -112,6 +112,8 @@
 
       # /run/user: user bus, herdr and Claude sockets. /var/lib: service state and tokens.
       args+=(--tmpfs "$rt" --tmpfs /var/lib --tmpfs "$HOME/.ssh")
+      # mediabox's search indexes (public catalogue data, world-readable) are let back in.
+      for d in /var/lib/anibel-index /var/lib/baravik-index; do args+=(--ro-bind-try "$d" "$d"); done
       # The report broker is the one socket let back in.
       report=$rt/opencode-report.sock
       [ ! -S "$report" ] || args+=(--bind "$report" "$report")
