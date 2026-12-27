@@ -49,25 +49,52 @@
       rt=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
       sock=$rt/opencode-ssh-agent.sock
 
-      # $HOME is read-only, so shell rc files and systemd user units can't be planted or
-      # replaced; its folders stay writable, apart from what runs outside the sandbox.
-      mkdir -p "$HOME/.local/bin" "$HOME/.local/share/systemd" "$HOME/.local/state/nix"
+      # $HOME is read-only: rc files, systemd units, ~/.local (hc and nix state the shell
+      # loads, direnv approvals, python site-packages) and ~/.claude can't be planted
+      # for the user or an unsandboxed claude. Project folders and opencode's own stay
+      # writable; caches and Claude's state are private to the sandbox.
+      own=$HOME/.local/share/opencode-sandbox
+      mkdir -p "$own/cache" "$own/claude" "$HOME/.local/share/opencode" "$HOME/.local/state/opencode" "$HOME/.cache"
       args=(--dev-bind / / --ro-bind "$HOME" "$HOME")
+      writable=()
       for d in "$HOME"/* "$HOME"/.[!.]*; do
         if [ -d "$d" ] && [ ! -L "$d" ]; then
-          case $d in
-            */.config | */.ssh) ;;
-            *) args+=(--bind "$d" "$d") ;;
+          case ''${d##*/} in
+            .config | .ssh | .local | .cache | .claude | .nix-defexpr | .npm) ;;
+            *) writable+=("$d") ;;
           esac
         fi
       done
-      args+=(--bind-try "$HOME/.claude.json" "$HOME/.claude.json")
-      # Bound so they can't be renamed away from over the read-only folders below.
-      for d in .local/share .local/state; do args+=(--bind "$HOME/$d" "$HOME/$d"); done
-      for p in .local/bin .local/share/systemd .local/state/nix .claude/settings.json .claude/hooks \
-        .claude/plugins dotfiles/nixos/.git/hooks; do
-        args+=(--ro-bind-try "$HOME/$p" "$HOME/$p")
+      for d in "''${writable[@]}" "$own" "$HOME/.local/share/opencode" "$HOME/.local/state/opencode"; do
+        args+=(--bind "$d" "$d")
       done
+      args+=(--bind "$own/cache" "$HOME/.cache" --setenv CLAUDE_CONFIG_DIR "$own/claude")
+      args+=(--setenv npm_config_cache "$HOME/.cache/npm")
+
+      # A repo's git config and hooks run code in the user's own git (fsmonitor, filters,
+      # sshCommand), so existing ones are read-only. Every folder down to them is bound,
+      # parents first, so none can be moved aside and replaced.
+      # shortcut: repos created after launch aren't covered.
+      anchors=() frozen=()
+      while IFS= read -r -d "" g; do
+        d=''${g%/.git}
+        for top in "''${writable[@]}"; do
+          case $d/ in "$top"/*) while [ "$d" != "$top" ]; do anchors+=("$d"); d=''${d%/*}; done ;; esac
+        done
+        if [ -d "$g" ]; then
+          mkdir -p "$g/hooks" 2>/dev/null || true
+          anchors+=("$g")
+          frozen+=("$g/config" "$g/config.worktree" "$g/hooks" "$g"/worktrees/*/commondir "$g"/worktrees/*/config.worktree)
+        else
+          frozen+=("$g")
+        fi
+        # Claude reads these from a project, with their hooks and MCP servers.
+        frozen+=("''${g%/.git}/.claude/settings.json" "''${g%/.git}/.claude/settings.local.json" "''${g%/.git}/.mcp.json" "''${g%/.git}/.envrc")
+      done < <([ ''${#writable[@]} = 0 ] || find "''${writable[@]}" -maxdepth 4 \( -name node_modules -prune \) -o -name .git -print0 -prune 2>/dev/null)
+      while IFS= read -r d; do [ -z "$d" ] || args+=(--bind "$d" "$d"); done < <(printf '%s\n' "''${anchors[@]}" | sort -u)
+      for f in "''${frozen[@]}"; do args+=(--ro-bind-try "$f" "$f"); done
+      # Tracking a remote branch writes .git/config, which `git worktree add` would fail on.
+      args+=(--setenv GIT_CONFIG_COUNT 1 --setenv GIT_CONFIG_KEY_0 branch.autoSetupMerge --setenv GIT_CONFIG_VALUE_0 false)
 
       # /run/user: user bus, herdr and Claude sockets. /var/lib: service state and tokens.
       args+=(--tmpfs "$rt" --tmpfs /var/lib --tmpfs "$HOME/.ssh")
@@ -130,6 +157,13 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    # For the user's own shells: fsmonitor is how a planted repo runs code from a mere
+    # `git status`, including repos the sandbox created after launch.
+    home.sessionVariables = {
+      GIT_CONFIG_COUNT = "1";
+      GIT_CONFIG_KEY_0 = "core.fsmonitor";
+      GIT_CONFIG_VALUE_0 = "false";
+    };
     systemd.user.sockets.opencode-report = {
       Unit.Description = "Report-only hc broker for sandboxed opencode";
       Socket = {
