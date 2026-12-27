@@ -77,17 +77,17 @@
         "systems": "systems"
       },
       "locked": {
-        "lastModified": 1794984061,
-        "narHash": "sha256-6FsGV2P4qwO82vxjzPtQiQeQ4pAeA3Re1Yx0Jk50CoU=",
+        "lastModified": 1798330924,
+        "narHash": "sha256-/lKxFM8MDKeu1ScVxXK8bbztBHWPfjIGix7VkHYXgQ8=",
         "owner": "murlakatam",
         "repo": "declarr",
-        "rev": "7033b96befd4bb90566eab208c766e73ea6047be",
+        "rev": "307e9b31a66c8af4f98c4648035fab1c1c7b8676",
         "type": "github"
       },
       "original": {
         "owner": "murlakatam",
         "repo": "declarr",
-        "rev": "7033b96befd4bb90566eab208c766e73ea6047be",
+        "rev": "307e9b31a66c8af4f98c4648035fab1c1c7b8676",
         "type": "github"
       }
     },

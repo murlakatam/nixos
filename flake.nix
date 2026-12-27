@@ -48,7 +48,7 @@
     herdr-nix.url = "git+ssh://git@github.com/murlakatam/herdr-nix";
     # Declarative Radarr/Sonarr/Prowlarr config (fork of upidapi/declarr; adds --diff, bug fixes).
     declarr = {
-      url = "github:murlakatam/declarr/7033b96befd4bb90566eab208c766e73ea6047be";
+      url = "github:murlakatam/declarr/307e9b31a66c8af4f98c4648035fab1c1c7b8676";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     obsidian-second-brain = {
