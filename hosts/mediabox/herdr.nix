@@ -23,6 +23,20 @@
     while [ "$(hc get "$t" 2>/dev/null | ${pkgs.jq}/bin/jq -r '.state // "gone"')" = live ]; do sleep 0.5; done
     hc rm "$t" >/dev/null 2>&1 || true
   '';
+  # The only way back to the laptop: one line to a live agent terminal there, through its
+  # report broker (modules/homeManagerModules/opencode-report.sh). No shell, no SSH.
+  # `report --host` names the machine it reaches (herdr-nix's herd-route asks).
+  report = pkgs.writeShellScriptBin "report" ''
+    [ "''${1-}" != --host ] || { echo proartp16; exit 0; }
+    [ $# -ge 2 ] || { echo "usage: report <laptop terminal> <text>" >&2; exit 2; }
+    target=''${1#proartp16/}
+    shift
+    out=$(printf '%s\n%s' "$target" "$*" |
+      ${pkgs.coreutils}/bin/head -c 4000 |
+      ${pkgs.socat}/bin/socat -t 60 - TCP4:proartp16.tail328048.ts.net:7717,connect-timeout=10)
+    echo "$out"
+    [ "$out" = sent ]
+  '';
 in {
   imports = [
     inputs.home-manager.nixosModules.home-manager
@@ -128,6 +142,7 @@ in {
         vaultPath = "/home/eugene/docs/brain";
       };
       home.packages = [
+        report
         inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code
         # Claude LSP servers (claude-plugins above)
         pkgs.python3Packages.python-lsp-server

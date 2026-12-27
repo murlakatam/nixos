@@ -30,6 +30,8 @@
     fi
     target=$2
     shift 2
+    # The laptop is not an hc machine of a sandboxed host: its `report` command goes there.
+    case $target in proartp16/*) exec report "$target" "$*" ;; esac
     out=$(printf '%s\n%s' "$target" "$*" | ${pkgs.socat}/bin/socat -t 60 - "UNIX-CONNECT:$OPENCODE_REPORT_SOCK")
     echo "$out"
     [ "$out" = sent ]
