@@ -48,6 +48,9 @@ in {
       # Private flake input herdr-nix (git+ssh): the existing read-only deploy key. Its content is
       # pinned by flake.lock's narHash, so whoever can edit that key file cannot change what builds.
       GIT_SSH_COMMAND = "ssh -F /dev/null -i /home/eugene/.ssh/id_ed25519_github_herdr_nix -o IdentitiesOnly=yes -o UserKnownHostsFile=${githubKnownHosts} -o StrictHostKeyChecking=yes";
+      # users.nix rewrites that URL (/etc/gitconfig insteadOf) to an ssh_config alias, which
+      # -F /dev/null cannot resolve.
+      GIT_CONFIG_NOSYSTEM = "1";
       LAN_IF = "lan0";
       HEALTH_UNITS = lib.concatStringsSep " " (["sshd.service" "tailscaled.service"] ++ cloudflaredUnits);
       HEALTH_TIMEOUT = "180";
