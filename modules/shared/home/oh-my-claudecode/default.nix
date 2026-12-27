@@ -26,6 +26,11 @@
         if [ -e $r/bridge/team.js ]; then rendered=$r/bridge/team.js; else rendered=$r/scripts/lib/stalled-waiters.mjs; fi
         substituteInPlace $r/dist/utils/omc-cli-rendering.js $r/bridge/cli.cjs $r/bridge/runtime-cli.cjs $rendered \
           --replace-fail 'node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs' '${node}/bin/node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs'
+        # shortcut: Claude Code refuses 5.29.1's hooks module over this guard (upstream issue #6130); drop once every consumer is on 5.29.2, which removes the module.
+        if [ -e $r/hooks/jev-compaction.mjs ]; then
+          substituteInPlace $r/hooks/jev-compaction.mjs \
+            --replace-fail "if (typeof \$.model?.complete !== 'function') return fail('no_model_api');" ""
+        fi
       '';
   });
   pluginDir = "${package}/lib/node_modules/oh-my-claude-sisyphus";
