@@ -19,6 +19,7 @@ in {
     ../../modules/nixosModules/asus-packages.nix
     ../../modules/nixosModules/gnome-extensions.nix
     ../../modules/nixosModules/yubikey.nix
+    ../../modules/shared/nixos/opencode-policy.nix
     ../../modules/drivers/asus-dialpad-driver.nix
     ../../modules/drivers/amd-drivers.nix
     ../../modules/drivers/nvidia-drivers.nix
