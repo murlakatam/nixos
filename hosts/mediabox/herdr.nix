@@ -24,7 +24,10 @@
     hc rm "$t" >/dev/null 2>&1 || true
   '';
 in {
-  imports = [inputs.home-manager.nixosModules.home-manager];
+  imports = [
+    inputs.home-manager.nixosModules.home-manager
+    ../../modules/shared/nixos/opencode-policy.nix
+  ];
 
   # herdr-core keeps running with nobody logged in.
   users.users.eugene.linger = true;
@@ -52,6 +55,11 @@ in {
         # Login is manual, once: `opencode`, then /connect > Claude Agent.
         ../../modules/homeManagerModules/opencode.nix
       ];
+      # Secrets unreadable to opencode agents; they push with these keys through an agent.
+      dotfiles.opencode-sandbox = {
+        enable = true;
+        deployKeys = ["id_ed25519_github_nixos" "id_ed25519_github_brain" "id_ed25519_github_herdr_nix"];
+      };
       dotfiles.oh-my-claudecode = {
         enable = true;
         package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.oh-my-claudecode;

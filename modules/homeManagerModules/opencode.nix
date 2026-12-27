@@ -71,7 +71,9 @@
     ++ rawDenies
     ++ map (r: "shell:*${r}*") shellRoots;
 in {
-  home.packages = [opencode];
+  imports = [./opencode-sandbox.nix];
+
+  home.packages = [(config.dotfiles.opencode-sandbox.wrap opencode)];
 
   xdg.configFile."opencode/opencode.json".text = builtins.toJSON {
     "$schema" = "https://opencode.ai/config.json";
