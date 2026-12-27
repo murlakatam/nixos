@@ -27,6 +27,14 @@
     };
     # The web UI needs its own toolchain; only `opencode web` misses it.
     buildPhase = lib.replaceStrings ["--skip-install"] ["--skip-install --skip-web-ui"] prev.buildPhase;
+    # A repo's opencode.json can remove plugins by id; guard the secrets one
+    # (modules/shared/nixos/opencode-policy.nix) like the built-in policy plugin.
+    postPatch =
+      (prev.postPatch or "")
+      + ''
+        substituteInPlace packages/core/src/plugin/internal.ts \
+          --replace-fail 'ConfigPolicyPlugin.Plugin.id])' 'ConfigPolicyPlugin.Plugin.id, "secrets-guard"])'
+      '';
     patches = [
       (pkgs.fetchpatch {
         url = "https://github.com/anomalyco/opencode/commit/3728e6a53cf2928b05450c2de2528e6893975edc.patch";

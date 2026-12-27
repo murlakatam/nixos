@@ -2,6 +2,7 @@
 # the user's and any repo's, so an agent can't lift or edit them.
 {
   config,
+  lib,
   username,
   ...
 }: let
@@ -40,6 +41,13 @@
     "*/.env.*"
   ];
 in {
+  # Root-owned too; opencode.nix keeps a repo config from switching it off.
+  environment.etc."opencode/plugins/secrets-guard.js".text = ''
+    const DENY = ${builtins.toJSON (map (p: lib.removePrefix "read:" p.resource)
+        (builtins.filter (p: lib.hasPrefix "read:" p.resource) userPolicies))};
+    ${builtins.readFile ./opencode-secrets/guard.js}
+  '';
+
   environment.etc."opencode/opencode.json".text = builtins.toJSON {
     "$schema" = "https://opencode.ai/config.json";
     policies =
