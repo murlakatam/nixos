@@ -12,6 +12,9 @@ to rebuild/switch. Load it before the first rebuild in a session. Short version:
 `OK:` line on success). Never use `nixos-rebuild`, `make system` or `rebuild`
 directly.
 
+mediabox cannot SSH or `hc send` to the laptop (tailnet tag `tag:mediabox`). Workers there report
+with `report <laptop terminal> "<one line>"`; the laptop collects the rest with `hc`.
+
 On mediabox there is no `nixos-rebuild-ai` and agents have no sudo: commit, push to origin/main,
 then use the `mediabox-deploy` skill (`mediabox-deploy-bot request`; the user approves in Telegram).
 

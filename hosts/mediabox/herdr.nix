@@ -8,21 +8,17 @@
   ...
 }: let
   # tuicr-wrapper's "new terminal window" for sessions here: Claude runs in an hc terminal with no
-  # TUI, tmux or local app, so tuicr runs in its own hc terminal and the laptop's Herdr app shows it
-  # as a popup. Blocks until tuicr exits, as the wrapper expects.
-  tuicrTerminalRun = pkgs.writeShellScript "tuicr-hc-popup" ''
+  # TUI, tmux or local app, so tuicr runs in its own hc terminal, which the user opens from the
+  # laptop (this host can't ask the laptop's app to show it). Blocks until tuicr exits, as the
+  # wrapper expects.
+  tuicrTerminalRun = pkgs.writeShellScript "tuicr-hc-terminal" ''
     t=$(hc run --bg --no-notify --json "$@" | ${pkgs.jq}/bin/jq -r '.address // empty')
     [ -n "$t" ] || { echo "[tuicr] could not start tuicr in herdr-core" >&2; exit 1; }
-    # The app learns of the terminal a moment after hc run returns.
-    shown=
-    for _ in $(seq 10); do
-      hc exec --on proartp16 -- herdr-app do terminal.peek --terminal "mediabox/$t" >/dev/null 2>&1 && { shown=1; break; }
-      sleep 0.5
-    done
-    [ -n "$shown" ] || echo "[tuicr] no Herdr app popup (laptop off?): open it with 'hc attach $t' here, or peek mediabox/$t in the app" >&2
+    echo "[tuicr] open it: peek mediabox/$t in the laptop's Herdr app, or 'hc attach $t' here" >&2
     while [ "$(hc get "$t" 2>/dev/null | ${pkgs.jq}/bin/jq -r '.state // "gone"')" = live ]; do sleep 0.5; done
     hc rm "$t" >/dev/null 2>&1 || true
   '';
+
   # The only way back to the laptop: one line to a live agent terminal there, through its
   # report broker (modules/homeManagerModules/opencode-report.sh). No shell, no SSH.
   # `report --host` names the machine it reaches (herdr-nix's herd-route asks).
@@ -45,10 +41,6 @@ in {
 
   # herdr-core keeps running with nobody logged in.
   users.users.eugene.linger = true;
-
-  # Laptop host key for Tailscale SSH (herd-evacuate delegates to it). Public key,
-  # as presented by the laptop; replaces a hand-added known_hosts entry.
-  programs.ssh.knownHosts."proartp16.tail328048.ts.net".publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOX/nQ/S5JN3r2vsKTtBcBXfm3djn6PdewgXAcQ8V3Wy";
 
   home-manager = {
     useGlobalPkgs = true;
@@ -101,10 +93,6 @@ in {
       # Resume runs from zsh's initContent, so HM must own ~/.zshrc.
       programs.zsh.enable = true;
       herdr-nix.core.enable = true;
-      # No Herdr app here: herd-evacuate runs on the laptop over Tailscale SSH.
-      herdr-nix.evacuate.appHost = "proartp16.tail328048.ts.net";
-      # FQDN: the short name fails host key checking (knownHosts above).
-      herdr-nix.hcMachines.proartp16 = "proartp16.tail328048.ts.net";
       # Claude Code for sessions moved here (herd-evacuate) and for resume after
       # reboot. Login is manual, once: `ssh mediabox`, then `claude /login`.
       # Brain vault as local files for agent sessions here (headless: no Obsidian). Synced
@@ -125,10 +113,9 @@ in {
         extraSections.tuicr-review = ''
           ## Host: mediabox
 
-          `tuicr-wrapper` runs tuicr in its own hc terminal and asks the laptop's Herdr app
-          (`hc exec --on proartp16`) to show it as a popup. If the laptop is off it prints the
-          terminal's address instead: the user opens it with `hc attach <t>` over SSH, and the
-          wrapper keeps blocking until tuicr exits.
+          `tuicr-wrapper` runs tuicr in its own hc terminal and prints its address. Tell the user to
+          peek `mediabox/<t>` in the laptop's Herdr app (or `hc attach <t>` over SSH), with
+          `report` if your caller is on the laptop. The wrapper keeps blocking until tuicr exits.
         '';
       };
       herdr-nix.tuicr = {
