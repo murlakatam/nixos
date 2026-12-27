@@ -48,9 +48,6 @@ in {
         outputs.homeManagerModules.obsidian-second-brain
         outputs.homeManagerModules.oh-my-claudecode
         outputs.homeManagerModules.claude-plugins
-        # opencode with the resume patch and Claude's secret denies, as on proartp16.
-        # Login is manual, once: `opencode`, then /connect > Claude Agent.
-        ../../modules/homeManagerModules/opencode.nix
       ];
       dotfiles.oh-my-claudecode = {
         enable = true;
