@@ -1,7 +1,9 @@
 """artifactory: POST an HTML file, get back its URL with a random UUID; GET that URL renders it.
 
 Listens on a unix socket behind `tailscale serve` (tailnet only). The pages are untrusted: every response carries
-a CSP sandbox, so a page runs its scripts in an opaque origin of its own.
+a CSP: a page runs its inline scripts in an opaque origin of its own and can't load or send anything. CSP doesn't
+cover navigation (location=, links, meta refresh), WebRTC, preconnect and DNS prefetch; the empty Connection-Allowlist
+does, in browsers that have it (Chromium 159 does). Elsewhere those can still carry data out.
 """
 import os
 import re
@@ -18,6 +20,8 @@ MAX_BODY = 10 * 1024 * 1024
 MAX_TOTAL = int(os.environ.get("ARTIFACTORY_MAX_TOTAL", 2 * 1024 ** 3))
 DRAIN = 10 * MAX_BODY  # read and drop this much of a refused body, so the client sees the 413, not a reset
 UUID_PATH = re.compile(r"/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
+CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+       "img-src data:; media-src data:; font-src data:; form-action 'none'; base-uri 'none'")
 WRITE = threading.Lock()  # one writer at a time: the total check and the write belong together
 
 
@@ -48,8 +52,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups")
+        self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection-Allowlist", "()")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)

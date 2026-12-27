@@ -21,7 +21,8 @@ def req(method, path, body=None, ctype="text/html"):
     c.sock.connect(artifactory.SOCKET)
     c.request(method, path, body, {"Content-Type": ctype} if body is not None else {})
     r = c.getresponse()
-    assert r.headers["Content-Security-Policy"] == "sandbox allow-scripts allow-popups", (method, path)
+    assert r.headers["Content-Security-Policy"] == artifactory.CSP, (method, path)
+    assert r.headers["Connection-Allowlist"] == "()", (method, path)
     assert r.headers["X-Content-Type-Options"] == "nosniff", (method, path)
     return r.status, r.headers["Content-Type"], r.read()
 

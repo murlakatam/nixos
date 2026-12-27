@@ -1,7 +1,7 @@
 # artifactory: agents on the tailnet POST an HTML file and get a URL with a random UUID that renders it, at
 # http://mediabox.<tailnet>:8090/. Tailnet only (tailscale serve, never Funnel); how to publish: the artifactory skill.
 # Uploaded pages are untrusted and run scripts in the user's browser, so they get their own port (another origin than
-# /langrepack on port 80, which trusts the owner's Tailscale identity) and a CSP sandbox on every response.
+# /langrepack on port 80, which trusts the owner's Tailscale identity), a CSP sandbox and no network access.
 # Anyone on the tailnet can upload; only who has the URL can read. Nothing is ever deleted: at 2 GB uploads get 507.
 {
   config,
