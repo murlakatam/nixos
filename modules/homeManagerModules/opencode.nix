@@ -75,7 +75,7 @@ in {
 
   home.packages = [(config.dotfiles.opencode-sandbox.wrap opencode)];
 
-  xdg.configFile."opencode/opencode.json".text = builtins.toJSON {
+  xdg.configFile."opencode/opencode.json".text = builtins.toJSON ({
     "$schema" = "https://opencode.ai/config.json";
     # Policies, not `permissions`: a repo's own opencode.json can't lift them.
     # shortcut: `grep` can't be denied by path, same as `cat .env` in the shell; use an OS sandbox if that matters.
@@ -85,6 +85,23 @@ in {
         inherit resource;
         effect = "deny";
       })
-      denies;
-  };
+      denies
+      # Sandboxed hosts run agents unattended: only the Claude login, never a free
+      # Zen model that a stray run would fall back to. Later statements win.
+      ++ lib.optionals config.dotfiles.opencode-sandbox.enable [
+        {
+          action = "provider.use";
+          resource = "*";
+          effect = "deny";
+        }
+        {
+          action = "provider.use";
+          resource = "claude-agent";
+          effect = "allow";
+        }
+      ];
+  }
+  // lib.optionalAttrs config.dotfiles.opencode-sandbox.enable {
+    model = "claude-agent/sonnet";
+  });
 }

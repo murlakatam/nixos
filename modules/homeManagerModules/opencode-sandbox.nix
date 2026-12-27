@@ -22,15 +22,60 @@
     ${pkgs.openssh}/bin/ssh-add ${keys}
   '';
 
+  # Inside the sandbox `hc` is only this: a report handed to the broker outside.
+  hcShim = pkgs.writeShellScriptBin "hc" ''
+    if [ "''${1-}" != send ] || [ $# -lt 3 ]; then
+      echo "sandboxed: only 'hc send <terminal> <text>' works here" >&2
+      exit 2
+    fi
+    target=$2
+    shift 2
+    out=$(printf '%s\n%s' "$target" "$*" | ${pkgs.socat}/bin/socat -t 60 - "UNIX-CONNECT:$OPENCODE_REPORT_SOCK")
+    echo "$out"
+    [ "$out" = sent ]
+  '';
+
+  broker = pkgs.writeShellScript "opencode-report" ''
+    PATH=${lib.makeBinPath [pkgs.coreutils pkgs.jq]}:$PATH
+    HC_LS_SEND=${config.home.profileDirectory}/bin/hc
+    ${builtins.readFile ./opencode-report.sh}
+  '';
+
   wrap = opencode:
     pkgs.writeShellScriptBin "opencode" ''
       set -eu
+      caller_path=$PATH
       PATH=${lib.makeBinPath [pkgs.coreutils pkgs.findutils pkgs.gnugrep]}:$PATH
       rt=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
       sock=$rt/opencode-ssh-agent.sock
 
+      # $HOME is read-only, so shell rc files and systemd user units can't be planted or
+      # replaced; its folders stay writable, apart from what runs outside the sandbox.
+      mkdir -p "$HOME/.local/bin" "$HOME/.local/share/systemd" "$HOME/.local/state/nix"
+      args=(--dev-bind / / --ro-bind "$HOME" "$HOME")
+      for d in "$HOME"/* "$HOME"/.[!.]*; do
+        if [ -d "$d" ] && [ ! -L "$d" ]; then
+          case $d in
+            */.config | */.ssh) ;;
+            *) args+=(--bind "$d" "$d") ;;
+          esac
+        fi
+      done
+      args+=(--bind-try "$HOME/.claude.json" "$HOME/.claude.json")
+      # Bound so they can't be renamed away from over the read-only folders below.
+      for d in .local/share .local/state; do args+=(--bind "$HOME/$d" "$HOME/$d"); done
+      for p in .local/bin .local/share/systemd .local/state/nix .claude/settings.json .claude/hooks \
+        .claude/plugins dotfiles/nixos/.git/hooks; do
+        args+=(--ro-bind-try "$HOME/$p" "$HOME/$p")
+      done
+
       # /run/user: user bus, herdr and Claude sockets. /var/lib: service state and tokens.
-      args=(--dev-bind / / --tmpfs "$rt" --tmpfs /var/lib --tmpfs "$HOME/.ssh" --unsetenv HC_TERMINAL_ID)
+      args+=(--tmpfs "$rt" --tmpfs /var/lib --tmpfs "$HOME/.ssh")
+      # The report broker is the one socket let back in.
+      report=$rt/opencode-report.sock
+      [ ! -S "$report" ] || args+=(--bind "$report" "$report")
+      args+=(--unsetenv HC_TERMINAL_ID --setenv OPENCODE_REPORT_SOCK "$report")
+      args+=(--setenv PATH "${hcShim}/bin:$caller_path")
       for f in "$HOME"/.ssh/known_hosts "$HOME"/.ssh/*.pub; do args+=(--ro-bind-try "$f" "$f"); done
       for d in /tmp/ssh-*; do [ ! -d "$d" ] || args+=(--tmpfs "$d"); done
       if [ -S "$sock" ]; then
@@ -84,8 +129,26 @@ in {
     };
   };
 
-  config = lib.mkIf (cfg.enable && cfg.deployKeys != []) {
-    systemd.user.services.opencode-ssh-agent = {
+  config = lib.mkIf cfg.enable {
+    systemd.user.sockets.opencode-report = {
+      Unit.Description = "Report-only hc broker for sandboxed opencode";
+      Socket = {
+        ListenStream = "%t/opencode-report.sock";
+        SocketMode = "0600";
+        Accept = true;
+      };
+      Install.WantedBy = ["sockets.target"];
+    };
+    systemd.user.services."opencode-report@" = {
+      Unit.Description = "Report from sandboxed opencode";
+      Service = {
+        ExecStart = "${broker}";
+        StandardInput = "socket";
+        StandardError = "journal";
+      };
+    };
+
+    systemd.user.services.opencode-ssh-agent = lib.mkIf (cfg.deployKeys != []) {
       Unit.Description = "Deploy-key agent for sandboxed opencode";
       Service = {
         ExecStartPre = "${pkgs.coreutils}/bin/rm -f %t/opencode-ssh-agent.sock";
