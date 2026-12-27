@@ -1,7 +1,7 @@
 # opencode V2. Models come from the built-in Claude Agent provider, which runs
 # `claude` from PATH with its own login; connect it once with `/connect`.
 # Skills need no config: opencode reads ~/.claude/skills, .claude/skills and
-# falls back to CLAUDE.md. It ignores Claude's settings, so the secret denies
+# falls back to a project's CLAUDE.md. It ignores Claude's settings, so the secret denies
 # are ported here.
 {
   config,
@@ -10,6 +10,13 @@
   ...
 }: let
   perms = config.ai.permissions;
+
+  # Claude's global memory minus the oh-my-claudecode block, which only works in Claude Code.
+  memory = let
+    parts = lib.splitString "<!-- OMC:START -->" config.home.file.".claude/CLAUDE.md".text;
+    afterEnd = p: lib.last (lib.splitString "<!-- OMC:END -->" p);
+  in
+    lib.concatStrings ([(lib.head parts)] ++ map afterEnd (lib.tail parts));
 
   # shortcut: built from source for the resume report (OSC 7577) that lets hc bring a
   # session back; drop when anomalyco/opencode#66586 is released and use llm-agents' opencode.
@@ -75,34 +82,38 @@ in {
 
   home.packages = [(config.dotfiles.opencode-sandbox.wrap opencode)];
 
+  # Takes the place of the ~/.claude/CLAUDE.md fallback; projects still fall back to CLAUDE.md.
+  xdg.configFile."opencode/AGENTS.md" = lib.mkIf (config.dotfiles.claude-code.enable && config.dotfiles.claude-code.memory.enable) {text = memory;};
+  xdg.configFile."opencode/agents/critic.md".source = ./opencode-agents/critic.md;
+
   xdg.configFile."opencode/opencode.json".text = builtins.toJSON ({
-    "$schema" = "https://opencode.ai/config.json";
-    # Policies, not `permissions`: a repo's own opencode.json can't lift them.
-    # shortcut: `grep` can't be denied by path, same as `cat .env` in the shell; use an OS sandbox if that matters.
-    policies =
-      map (resource: {
-        action = "tool.use";
-        inherit resource;
-        effect = "deny";
-      })
-      denies
-      # Sandboxed hosts run agents unattended: only the Claude login and the user's
-      # opencode account (Zen, Go); `model` below keeps stray runs on Claude.
-      # Later statements win.
-      ++ lib.optionals config.dotfiles.opencode-sandbox.enable ([
-          {
-            action = "provider.use";
-            resource = "*";
-            effect = "deny";
-          }
-        ]
-        ++ map (resource: {
-          action = "provider.use";
+      "$schema" = "https://opencode.ai/config.json";
+      # Policies, not `permissions`: a repo's own opencode.json can't lift them.
+      # shortcut: `grep` can't be denied by path, same as `cat .env` in the shell; use an OS sandbox if that matters.
+      policies =
+        map (resource: {
+          action = "tool.use";
           inherit resource;
-          effect = "allow";
-        }) ["claude-agent" "opencode" "opencode-go"]);
-  }
-  // lib.optionalAttrs config.dotfiles.opencode-sandbox.enable {
-    model = "claude-agent/sonnet";
-  });
+          effect = "deny";
+        })
+        denies
+        # Sandboxed hosts run agents unattended: only the Claude login and the user's
+        # opencode account (Zen, Go); `model` below keeps stray runs on Claude.
+        # Later statements win.
+        ++ lib.optionals config.dotfiles.opencode-sandbox.enable ([
+            {
+              action = "provider.use";
+              resource = "*";
+              effect = "deny";
+            }
+          ]
+          ++ map (resource: {
+            action = "provider.use";
+            inherit resource;
+            effect = "allow";
+          }) ["claude-agent" "opencode" "opencode-go"]);
+    }
+    // lib.optionalAttrs config.dotfiles.opencode-sandbox.enable {
+      model = "claude-agent/sonnet";
+    });
 }
