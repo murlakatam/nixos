@@ -88,6 +88,8 @@ in {
 
   xdg.configFile."opencode/opencode.json".text = builtins.toJSON ({
       "$schema" = "https://opencode.ai/config.json";
+      # Share of the window kept free: compacts at 70% full (default 15%), to spare usage limits.
+      compaction.buffer = "30%";
       # Policies, not `permissions`: a repo's own opencode.json can't lift them.
       # shortcut: `grep` can't be denied by path, same as `cat .env` in the shell; use an OS sandbox if that matters.
       policies =
