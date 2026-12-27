@@ -1,7 +1,7 @@
 # langrepack-web: phone page over the langrepack queue, at http://mediabox.<tailnet>/langrepack. Buttons (order,
 # exempt/unexempt, nudge request) POST with same-origin + token checks and run the langrepack CLI (queue lock).
 # Tailnet only (tailscale serve, never Funnel). The app listens on a 0600 unix socket that only tailscaled (root)
-# reaches, and serves only the node owner's Tailscale-User-Login, resolved at start (never committed: public repo).
+# reaches, and serves only the laptop owner's Tailscale-User-Login, resolved at start (never committed: public repo).
 # Plain HTTP on the tailnet (WireGuard-encrypted): the tailnet has no HTTPS certificates enabled.
 {
   config,
@@ -11,11 +11,11 @@
   web = pkgs.writers.writePython3Bin "langrepack-web" {flakeIgnore = ["E501"];} (builtins.readFile ./langrepack/web.py);
   tailscale = "${config.services.tailscale.package}/bin/tailscale";
   run = "/run/langrepack-web";
-  # root, before the sandboxed app starts: the allowed identity = this node's owner. Fails (and retries) while
-  # tailscaled is not up yet, or if the node were tagged (no owner): fail closed.
+  # root, before the sandboxed app starts: the allowed identity = whoever owns proartp16 (this node is tagged,
+  # so it has no owner of its own). Fails (and retries) while tailscaled is not up yet: fail closed.
   owner = pkgs.writeShellScript "langrepack-web-owner" ''
     set -euo pipefail
-    ${tailscale} status --json | ${pkgs.jq}/bin/jq -er '.User[(.Self.UserID|tostring)].LoginName // empty' > ${run}/allowed.tmp
+    ${tailscale} status --json | ${pkgs.jq}/bin/jq -er '([.Peer[] | select(.DNSName | startswith("proartp16.")) | .UserID][0] | tostring) as $u | .User[$u].LoginName // empty' > ${run}/allowed.tmp
     chmod 0644 ${run}/allowed.tmp
     mv ${run}/allowed.tmp ${run}/allowed
   '';
