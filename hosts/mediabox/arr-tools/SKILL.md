@@ -200,6 +200,18 @@ arr-tools library.add-extra --movie 104 --kind "Trailers" --file "/srv/media/Tra
 
 - Copies it to `<movie folder>/<kind>/` (kinds: see --help); Plex titles the extra after the file name. Never overwrites.
 
+## Subtitles next to a video
+
+```sh
+arr-tools library.add-subtitle --video "/srv/media/Media/Movies/Regular/<film>/<film>.mkv" --file "/srv/media/Transmission/repack/out/<dir>/<anything>.en.sdh.srt"
+```
+
+- Copies it next to the video as `<video stem>.<lang>[.sdh|.forced].<ext>`. Plex reads that as an external subtitle.
+- lang, flag and ext come from the end of the file name: a 2-letter ISO 639-1 code, then optionally `.sdh` or
+  `.forced`, then `.srt`, `.ass` or `.sup`. Anything else is refused.
+- The copy is 664, group media. It never overwrites, and the folder is Plex-scanned afterwards.
+- The name follows the video's stem. If the video is later swapped to another extension with the same stem, the name still matches.
+
 ## Library swap (repack in place)
 
 ```sh

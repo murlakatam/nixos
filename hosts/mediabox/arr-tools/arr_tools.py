@@ -1690,6 +1690,41 @@ def op_library_add_extra(m, args):
     return {"extra": dst, "plex": op_plex_scan(m.plex, {"path": movie})}
 
 
+SUBTITLE_NAME = re.compile(r"\.([a-z]{2})((?:\.(?:sdh|forced))?)(\.(?:srt|ass|sup))$", re.IGNORECASE)
+SUBTITLE_MAX = 64 * 1024 * 1024  # .sup (bitmap) tracks run to tens of MB; text subs are far smaller
+
+
+def op_library_add_subtitle(m, args):
+    """Copy a subtitle file next to a library video as <video stem>.<lang>[.sdh|.forced].<ext>, the name Plex
+    reads as an external subtitle. lang/flag/ext come from the staged file's name (...<lang>[.sdh|.forced].<ext>).
+    A copy (complete/ is a read-only mount here), never an overwrite, then a Plex scan of the folder."""
+    video, _ = real_file(args.get("video"), LIBRARY, "video")
+    if os.path.splitext(video)[1].lower() not in VIDEO_EXT:
+        raise OpError("video must be a video file")
+    src, sst = real_file(args.get("file"), TRANSMISSION_ROOT, "file")
+    mt = SUBTITLE_NAME.search(os.path.basename(src))
+    if not mt:
+        raise OpError("file name must end in .<lang>[.sdh|.forced].<srt|ass|sup>, lang a 2-letter ISO 639-1 code")
+    if sst.st_size > SUBTITLE_MAX:
+        raise OpError(f"file is over {SUBTITLE_MAX // (1024 * 1024)} MB; not a subtitle?")
+    d = os.path.dirname(video)
+    dst = os.path.join(d, os.path.splitext(os.path.basename(video))[0] + "." + "".join(mt.groups()).lower())
+    tmp = os.path.join(d, f".arr-sub-{secrets.token_hex(4)}.tmp")
+    if os.path.lexists(dst):
+        raise OpError(f"already exists: {dst}")
+    try:
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o664)
+        os.link(tmp, dst)  # unlike rename, never overwrites
+    except OSError as e:
+        raise OpError(f"copy failed: {e.strerror}")
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+    log(f"library.add-subtitle: {src} -> {dst}")
+    return {"subtitle": dst, "plex": op_plex_scan(m.plex, {"path": d})}
+
+
 OPS = {
     "radarr.movie": ("radarr", op_radarr_movie),
     "radarr.lookup": ("radarr", op_radarr_lookup),
@@ -1721,6 +1756,7 @@ OPS = {
     "sonarr.move": ("mover", op_sonarr_move),
     "library.rename": ("mover", op_library_rename),
     "library.add-extra": ("mover", op_library_add_extra),
+    "library.add-subtitle": ("mover", op_library_add_subtitle),
     "library.purge-replaced": ("library", op_library_purge_replaced),
     "sonarr.series": ("sonarr", op_sonarr_series),
     "sonarr.lookup": ("sonarr", op_sonarr_lookup),
@@ -1916,6 +1952,9 @@ def main():
     s.add_argument("--movie", type=int, required=True, help="Radarr's movie id")
     s.add_argument("--file", required=True, help="video under /srv/media/Transmission")
     s.add_argument("--kind", required=True, choices=EXTRA_KINDS)
+    s = sub.add_parser("library.add-subtitle", help="copy a subtitle file next to a library video (Plex external sub)")
+    s.add_argument("--video", required=True, help="the film/episode video under /srv/media/Media")
+    s.add_argument("--file", required=True, help="under /srv/media/Transmission, named ...<lang>[.sdh|.forced].<srt|ass|sup>")
     s = sub.add_parser("library.purge-replaced", help="delete repack/.replaced/<date>/ older than 7 days")
     s.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="only report")
     s = sub.add_parser("sonarr.series", help="series already in Sonarr")
