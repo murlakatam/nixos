@@ -41,6 +41,18 @@
     ${builtins.readFile ./opencode-report.sh}
   '';
 
+  reportService = description: env: {
+    Unit.Description = description;
+    Service = {
+      ExecStart = "${broker}";
+      Environment = env;
+      StandardInput = "socket";
+      StandardError = "journal";
+      # A peer that never finishes its report doesn't keep a broker around.
+      RuntimeMaxSec = 60;
+    };
+  };
+
   wrap = opencode:
     pkgs.writeShellScriptBin "opencode" ''
       set -eu
@@ -145,6 +157,18 @@ in {
       default = [];
       description = "Private keys in ~/.ssh that agents may use (through an agent) but not read.";
     };
+    tailnetReport = {
+      from = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "Tailnet IP that may send reports over TCP (mediabox). Empty: no listener.";
+      };
+      listen = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "This host's tailnet IP:port for that listener.";
+      };
+    };
     wrap = lib.mkOption {
       type = lib.types.functionTo lib.types.package;
       readOnly = true;
@@ -156,40 +180,53 @@ in {
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    # For the user's own shells: fsmonitor is how a planted repo runs code from a mere
-    # `git status`, including repos the sandbox created after launch.
-    home.sessionVariables = {
-      GIT_CONFIG_COUNT = "1";
-      GIT_CONFIG_KEY_0 = "core.fsmonitor";
-      GIT_CONFIG_VALUE_0 = "false";
-    };
-    systemd.user.sockets.opencode-report = {
-      Unit.Description = "Report-only hc broker for sandboxed opencode";
-      Socket = {
-        ListenStream = "%t/opencode-report.sock";
-        SocketMode = "0600";
-        Accept = true;
+  config = lib.mkMerge [
+    # Independent of the sandbox: the laptop listens without running one.
+    (lib.mkIf (cfg.tailnetReport.from != "") {
+      systemd.user.sockets.tailnet-report = {
+        Unit.Description = "Report-only hc broker for mediabox";
+        Socket = {
+          ListenStream = cfg.tailnetReport.listen;
+          # tailscale0 may come up after the user session.
+          FreeBind = true;
+          Accept = true;
+          MaxConnections = 8;
+        };
+        Install.WantedBy = ["sockets.target"];
       };
-      Install.WantedBy = ["sockets.target"];
-    };
-    systemd.user.services."opencode-report@" = {
-      Unit.Description = "Report from sandboxed opencode";
-      Service = {
-        ExecStart = "${broker}";
-        StandardInput = "socket";
-        StandardError = "journal";
+      systemd.user.services."tailnet-report@" = reportService "Report from mediabox" [
+        "REPORT_FROM=${cfg.tailnetReport.from}"
+        "REPORT_LABEL=mediabox"
+      ];
+    })
+    (lib.mkIf cfg.enable {
+      # For the user's own shells: fsmonitor is how a planted repo runs code from a mere
+      # `git status`, including repos the sandbox created after launch.
+      home.sessionVariables = {
+        GIT_CONFIG_COUNT = "1";
+        GIT_CONFIG_KEY_0 = "core.fsmonitor";
+        GIT_CONFIG_VALUE_0 = "false";
       };
-    };
+      systemd.user.sockets.opencode-report = {
+        Unit.Description = "Report-only hc broker for sandboxed opencode";
+        Socket = {
+          ListenStream = "%t/opencode-report.sock";
+          SocketMode = "0600";
+          Accept = true;
+        };
+        Install.WantedBy = ["sockets.target"];
+      };
+      systemd.user.services."opencode-report@" = reportService "Report from sandboxed opencode" [];
 
-    systemd.user.services.opencode-ssh-agent = lib.mkIf (cfg.deployKeys != []) {
-      Unit.Description = "Deploy-key agent for sandboxed opencode";
-      Service = {
-        ExecStartPre = "${pkgs.coreutils}/bin/rm -f %t/opencode-ssh-agent.sock";
-        ExecStart = "${pkgs.openssh}/bin/ssh-agent -D -a %t/opencode-ssh-agent.sock";
-        ExecStartPost = "${agentStart}";
+      systemd.user.services.opencode-ssh-agent = lib.mkIf (cfg.deployKeys != []) {
+        Unit.Description = "Deploy-key agent for sandboxed opencode";
+        Service = {
+          ExecStartPre = "${pkgs.coreutils}/bin/rm -f %t/opencode-ssh-agent.sock";
+          ExecStart = "${pkgs.openssh}/bin/ssh-agent -D -a %t/opencode-ssh-agent.sock";
+          ExecStartPost = "${agentStart}";
+        };
+        Install.WantedBy = ["default.target"];
       };
-      Install.WantedBy = ["default.target"];
-    };
-  };
+    })
+  ];
 }

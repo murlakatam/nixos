@@ -175,6 +175,13 @@ in {
     threema.enable = true;
   };
 
+  # mediabox workers report back through this, not SSH (hosts/mediabox/herdr.nix `report`).
+  # The port is also filtered in config.nix.
+  dotfiles.opencode-sandbox.tailnetReport = {
+    listen = "100.89.24.3:7717";
+    from = "100.117.219.75"; # mediabox
+  };
+
   # herdr flavours (private herdr-nix flake; setup skills: herdr-nix-app/-tui/-core).
   herdr-nix = {
     app.enable = true; # implies core: Claude resumes after reboot

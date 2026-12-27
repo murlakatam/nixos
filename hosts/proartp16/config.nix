@@ -93,6 +93,16 @@ in {
     ssh = true;
   };
 
+  # The mediabox report listener (home.nix): mediabox only. In mangle, because
+  # tailscaled's own rule accepts everything on tailscale0 ahead of the NixOS firewall.
+  networking.firewall.extraCommands = ''
+    iptables -t mangle -D PREROUTING -i tailscale0 -p tcp --dport 7717 ! -s 100.117.219.75 -j DROP 2>/dev/null || true
+    iptables -t mangle -A PREROUTING -i tailscale0 -p tcp --dport 7717 ! -s 100.117.219.75 -j DROP
+  '';
+  networking.firewall.extraStopCommands = ''
+    iptables -t mangle -D PREROUTING -i tailscale0 -p tcp --dport 7717 ! -s 100.117.219.75 -j DROP 2>/dev/null || true
+  '';
+
   # Open ports in the firewall.
   # networking.firewall.allowedTCPPorts = [ ... ];
   # networking.firewall.allowedUDPPorts = [ ... ];
