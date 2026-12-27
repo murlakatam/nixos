@@ -25,7 +25,7 @@
   wrap = opencode:
     pkgs.writeShellScriptBin "opencode" ''
       set -eu
-      PATH=${lib.makeBinPath [pkgs.coreutils pkgs.findutils]}:$PATH
+      PATH=${lib.makeBinPath [pkgs.coreutils pkgs.findutils pkgs.gnugrep]}:$PATH
       rt=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
       sock=$rt/opencode-ssh-agent.sock
 
@@ -38,6 +38,13 @@
       else
         args+=(--unsetenv SSH_AUTH_SOCK)
       fi
+
+      # In the user namespace root's files belong to nobody, and ssh refuses an included
+      # config it doesn't trust. Drop the includes (systemd's ssh proxy) so git can push.
+      t=$(mktemp "$rt/opencode-ssh_config.XXXXXX")
+      grep -v '^ *Include ' /etc/ssh/ssh_config >"$t" || true
+      mv -f "$t" "$rt/opencode-ssh_config"
+      args+=(--ro-bind "$rt/opencode-ssh_config" "$(readlink -f /etc/ssh/ssh_config)")
 
       # An empty regular file, not /dev/null: git still accepts it.
       mask() { [ ! -e "$1" ] || args+=(--ro-bind ${pkgs.emptyFile} "$1"); }

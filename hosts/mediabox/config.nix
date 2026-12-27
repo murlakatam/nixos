@@ -86,7 +86,8 @@
   # Nix
   nix.settings = {
     experimental-features = ["nix-command" "flakes"];
-    trusted-users = ["root" "eugene"];
+    # eugene is not trusted: that is root through the nix daemon, from inside any agent sandbox.
+    trusted-users = ["root"];
   };
   nixpkgs.config.allowUnfree = true;
 
