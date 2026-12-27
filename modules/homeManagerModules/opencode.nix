@@ -86,20 +86,21 @@ in {
         effect = "deny";
       })
       denies
-      # Sandboxed hosts run agents unattended: only the Claude login, never a free
-      # Zen model that a stray run would fall back to. Later statements win.
-      ++ lib.optionals config.dotfiles.opencode-sandbox.enable [
-        {
+      # Sandboxed hosts run agents unattended: only the Claude login and the user's
+      # opencode account (Zen, Go); `model` below keeps stray runs on Claude.
+      # Later statements win.
+      ++ lib.optionals config.dotfiles.opencode-sandbox.enable ([
+          {
+            action = "provider.use";
+            resource = "*";
+            effect = "deny";
+          }
+        ]
+        ++ map (resource: {
           action = "provider.use";
-          resource = "*";
-          effect = "deny";
-        }
-        {
-          action = "provider.use";
-          resource = "claude-agent";
+          inherit resource;
           effect = "allow";
-        }
-      ];
+        }) ["claude-agent" "opencode" "opencode-go"]);
   }
   // lib.optionalAttrs config.dotfiles.opencode-sandbox.enable {
     model = "claude-agent/sonnet";
