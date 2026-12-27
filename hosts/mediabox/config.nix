@@ -22,6 +22,7 @@
     ./langrepack.nix
     ./langrepack-web.nix
     ./langrepack-investigate.nix
+    ./artifactory.nix
     ./anibel.nix
     ./baravik-index.nix
     ./telegram-requests.nix
