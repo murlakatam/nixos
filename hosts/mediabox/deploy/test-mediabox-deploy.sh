@@ -53,7 +53,7 @@ run() {
     "$shell" "$t/deploy" "$arg" >"$t/out" 2>&1 || rc=$?
   cur=$(basename "$(cat "$t/current")")
   calls=$({ grep -v '^ping\|^curl' "$t/calls" || true; } | sed 's/^nix-env .*/nix-env/' | paste -sd';')
-  if [ "$rc" = "$want_rc" ] && [ "$cur" = "$want_cur" ] && [ "$calls" = "$want_calls" ] && [ ! -f "$t/state/rollback-to" ]; then
+  if [ "$rc" = "$want_rc" ] && [ "$cur" = "$want_cur" ] && [ "$calls" = "$want_calls" ] && [ "$(cat "$t/state/rollback-to" 2>/dev/null)" = "${PENDING:-}" ]; then
     echo "PASS $name"
   else
     echo "FAIL $name: rc=$rc current=$cur calls=[$calls]"
@@ -77,7 +77,11 @@ run "ExecStopPost --rollback with nothing pending is a no-op" 0 prev "" --rollba
 
 exec 9>"$t/state/lock"
 flock 9
-run "concurrent deploy refused" 75 prev "" main
+echo "$t/prev" >"$t/state/rollback-to"
+CURRENT=new PENDING="$t/prev" run "ExecStopPost --rollback leaves a running deploy alone" 0 new "" --rollback
+rm "$t/state/rollback-to"
+(command sleep 3; flock -u 9) &
+run "concurrent deploy waits for the lock" 0 new "new test;nix-env;new switch" main
 exec 9>&-
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

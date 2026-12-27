@@ -34,7 +34,10 @@ rollback() {
 }
 
 if [ "${1:-}" = "--rollback" ]; then
-  # ExecStopPost: only acts if a test activation was left unconfirmed.
+  # ExecStopPost: only acts if a test activation was left unconfirmed. While another instance
+  # holds the lock, the pending file is that running deploy's: leave it alone.
+  exec 9>"$state/lock"
+  flock -n 9 || exit 0
   [ -f "$pending" ] && rollback "unit stopped mid-deploy (result: ${SERVICE_RESULT:-?})"
   exit 0
 fi
@@ -46,10 +49,9 @@ if [ "$want" != main ] && ! [[ $want =~ ^[0-9a-f]{40}$ ]]; then
 fi
 
 exec 9>"$state/lock"
-if ! flock -n 9; then
-  note "refused $want: another deploy is running"
-  exit 75
-fi
+# Wait, never refuse: a unit failing now would make the running deploy's switch-to-configuration
+# exit 4, which rolls it back.
+flock 9
 
 if [ ! -d "$clone/.git" ]; then
   git clone -q --no-checkout "$REPO_URL" "$clone"
