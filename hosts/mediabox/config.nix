@@ -88,6 +88,8 @@
     experimental-features = ["nix-command" "flakes"];
     # eugene is not trusted: that is root through the nix daemon, from inside any agent sandbox.
     trusted-users = ["root"];
+    # proartp16's signing key, for `nix copy` from the laptop.
+    trusted-public-keys = ["proartp16-1:zopHcqQuoB3NC5VnRaP56d1uYc73qmUsHt01/EWxOLM="];
   };
   nixpkgs.config.allowUnfree = true;
 
