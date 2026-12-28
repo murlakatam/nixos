@@ -18,10 +18,10 @@ job_def='def job: select(type == "object" and (.id | type == "string") and .id +
   def term: if type == "string" and test("\\At[0-9a-z]+\\z") then . else "none" end;'
 
 # Is terminal $1 running an opencode agent (that also passes the jq test $2, if given)? The sandbox's bwrap is then its
-# foreground program (but not the launch's `opencode models`).
+# foreground program, with launch's --auto (not in `opencode models`, nor in a TUI that hc itself brought back).
 agent_runs() {
   hc get "$1" --json 2>/dev/null | jq -e --arg sp "$space" '.state == "live" and ('"${2:-true}"')
-    and (.foreground.argv // [""] | (.[0] | endswith("/bin/bwrap")) and .[-1] != "models")' >/dev/null
+    and (.foreground.argv // [""] | (.[0] | endswith("/bin/bwrap")) and index("--auto") != null)' >/dev/null
 }
 
 mark() { # langrepack investigating|ask ..., retried while the timer holds the queue lock (a merge: a few minutes)
@@ -64,26 +64,135 @@ place_tab() {
   return 1
 }
 
+# What became of the investigation of job $1 in terminal $2: runs, ended (by its agent or the user), cut (off by a
+# reboot, a stop of hc or a signal) or unknown. Beyond "runs", only one this script started counts: its record is in
+# $work, which the sandbox can't write. A live terminal without our agent is one hc brought back itself (something turns
+# its keep on for new terminals here): without --auto, and with a shell behind it.
+fate() {
+  local rec=$work/records/$1.json why
+  if agent_runs "$2"; then echo runs && return; fi
+  if [[ ! -f $rec || $(jq -r .terminal "$rec") != "$2" ]]; then echo unknown && return; fi
+  why=$(hc get "$2" --json 2>/dev/null | jq -r 'if .state == "live" then "live" elif .reason == "killed" then "killed"
+    elif .signal then "signal" else .reason // "gone" end')
+  case $why in
+    live | signal | server_stop | stopped_by_restart) echo cut ;;
+    killed) echo ended ;;
+    *) # exited, gone, or hc not knowing the terminal (as after a reboot). Another boot: the shutdown may have
+      # ended the agent before hc, but the record says it was running, so it counts as cut off
+      if [[ $(jq -r .boot "$rec") != "$(</proc/sys/kernel/random/boot_id)" ]]; then echo cut
+      elif [[ $why == exited ]]; then echo ended; else echo unknown; fi ;;
+  esac
+}
+
+# Terminal names are unique and at most 32 characters: $1 with a new random end.
+rename() { printf '%s-%04x' "$(cut -c1-27 <<<"${1%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]}" | sed 's/-$//')" "$RANDOM"; }
+
+# launch <job id> <name> <brief> <session> <note> [resumes so far]: the agent in a new terminal, marked on the job. An opencode session
+# that exists goes on with its conversation, else it is created. Called with ||: set -e is off in here.
+launch() {
+  local id=$1 name=$2 brief=$3 session=$4 note=$5 addr prompt
+  # The agent must be marked right after it starts, which needs the queue: don't start one while it is busy.
+  # (opened for reading: flock would create the file, wherever a symlink leads)
+  if [[ -e $jobs/.lock ]] && ! flock -w 300 9 9<"$jobs/.lock"; then
+    echo "the queue is busy: no investigation started, try again later" >&2
+    return 75
+  fi
+  prompt="Read $brief and do it. If you had already started, a restart cut you off: check the job's state and go on from there; the answer to a question you asked still arrives here."
+  # No shell after the agent: text meant for it (an answer, sent as it exits) would run in that shell. No hc --keep: that
+  # leaves one, and brings the TUI back without --auto. --pending resumes an interrupted agent instead, by calling this.
+  # opencode by its root-owned path, not PATH: that one is the sandbox wrapper. --auto: nobody is there to approve.
+  # `models` first: it waits until this folder's providers are loaded. The TUI doesn't, and sent --prompt to whatever model
+  # it had by then instead of the configured default.
+  # shellcheck disable=SC2016 # $1.. are for the inner zsh
+  addr=$(hc run --bg --json --no-parent --name "$name" --cwd "$work" --label "herdr.space=$space" -- \
+    zsh -lic '"$1" models >/dev/null; exec "$1" --auto --session "$2" --prompt "$3"' zsh "${LANGREPACK_OPENCODE:?}" "$session" "$prompt" |
+    jq -r .address)
+  if [[ -z $addr || $addr == null ]]; then
+    echo "hc run failed: no terminal started" >&2
+    return 1
+  fi
+
+  # the wrapper takes a few seconds; before bwrap runs, the mark would look stale to the next request
+  for _ in $(seq 60); do
+    ! agent_runs "$addr" || break
+    sleep 1
+  done
+  if ! agent_runs "$addr"; then
+    hc kill "$addr" >/dev/null || echo "warning: could not end $addr" >&2
+    echo "$name: no sandboxed opencode came up in $addr, so it was ended" >&2
+    return 1
+  fi
+
+  # marked before it gets a tab. No mark = the request stays open and the next trigger starts another: end this one
+  if mark investigating --terminal "$addr" -- "$id" "$note"; then
+    mkdir -p "$work/records"
+    jq -n --arg terminal "$addr" --arg name "$name" --arg brief "$brief" --arg session "$session" --argjson resumes "${6:-0}" \
+      --arg boot "$(</proc/sys/kernel/random/boot_id)" '$ARGS.named' >"$work/records/$id.json" ||
+      echo "warning: no record of $name: it won't resume after a reboot" >&2
+    place_tab "$addr" "$name" || echo "warning: $name ($addr) runs, but its tab could not be added to the layout" >&2
+    echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
+    return 0
+  fi
+  hc kill "$addr" >/dev/null || echo "warning: could not end $addr" >&2
+  echo "$name: the card could not be marked investigating, so $addr was ended" >&2
+  return 1
+}
+
 if [[ ${1:-} == --place ]]; then # langrepack-investigate --place <terminal> <name>: give an agent its lost tab back
   place_tab "${2:?terminal}" "${3:?tab name}" || { echo "could not add the tab" >&2; exit 1; }
   exit 0
 fi
 
+# while hc is down every agent would look gone
+hc ls --json >/dev/null || { echo "hc does not answer: nothing done" >&2; exit 75; }
+
 if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the web page's requests, oldest first, up to the cap
   # first, answers given on the page (langrepack ask --answer) go to the asking agent's tab, then the question closes
   # join, not @tsv: @tsv doubles backslashes. No control characters: a pasted ^C or escape could drive the terminal
   while IFS=$'\t' read -r aid term answer; do
+    # only to an investigation's tab with its agent still running, and not at a dialog, which the Enter would answer.
+    # keep --off: hc must not bring a TUI killed right before the send back with a shell, where the text would run
     # shellcheck disable=SC2016 # $sp is for jq
-    # only to an investigation's tab with its agent still running, and not at a dialog, which the Enter would answer
-    if ! agent_runs "$term" '.labels["herdr.space"] == $sp and .status.state != "blocked"'; then
+    ready='.labels["herdr.space"] == $sp and .status.state != "blocked"'
+    if ! { agent_runs "$term" "$ready" && hc keep "$term" --off >/dev/null && agent_runs "$term" "$ready"; }; then
       echo "warning: $term is not a running investigation, or is at a dialog: the answer on $aid was not passed" >&2
     elif hc send "$term" "user answer via langrepack-web (job $aid): $answer" >/dev/null; then
       mark ask "$aid" --clear "answer passed to $term" >/dev/null || echo "warning: could not close the question on $aid" >&2
     else
       echo "warning: could not pass the answer on $aid to $term" >&2
     fi
-  done < <(jq -r "$job_def"' job | select(.question.answer) | [.id, (.question.terminal | term),
+  done < <(jq -r "$job_def"' job | select(.question.answer) | [.id, (.investigation.terminal | term),
     (.question.answer.text | tostring | gsub("\\p{Cc}"; " ") | .[:500])] | join("\t")' "$jobs"/*.json)
+  # then marks of ended investigations go (now: after a reboot they would look cut off), and those cut off resume, up to
+  # the cap and 3 times each. After the answers: one typed while the TUI starts would mix with its prompt
+  running=0 cut=()
+  while IFS=$'\t' read -r rid term; do
+    case $(fate "$rid" "$term") in
+      runs) running=$((running + 1)) ;;
+      cut) cut+=("$rid"$'\t'"$term") ;;
+      ended) mark investigating "$rid" --clear "ended in $term" >/dev/null || echo "warning: could not clear the mark on $rid" >&2 ;;
+    esac
+  done < <(jq -r "$job_def"' job | select(.investigation) | [.id, (.investigation.terminal | term)] | join("\t")' "$jobs"/*.json)
+  for c in "${cut[@]}"; do
+    ((running < max)) || break
+    IFS=$'\t' read -r rid term <<<"$c"
+    rec=$work/records/$rid.json
+    IFS=$'\t' read -r name brief session resumes < <(jq -r '[.name, .brief, .session, .resumes] | join("\t")' "$rec")
+    if ((resumes >= 3)); then
+      mark investigating "$rid" --clear "gave up: cut off again after 3 resumes" >/dev/null || echo "warning: could not clear the mark on $rid" >&2
+      continue
+    fi
+    rc=0
+    launch "$rid" "$(rename "$name")" "$brief" "$session" "resumed after a restart" $((resumes + 1)) || rc=$?
+    ((rc != 75)) || break # busy: not its fault
+    if ((rc == 0)); then
+      running=$((running + 1))
+      hc kill "$term" >/dev/null 2>&1 || true
+    else
+      echo "warning: $rid not resumed" >&2
+      jq '.resumes += 1' "$rec" >"$rec.tmp" && mv "$rec.tmp" "$rec"
+    fi
+  done
   # one run of this script per request: it clears stale marks and checks the cap itself; exit 3 = at the cap, 75 = queue busy: the rest
   # wait for the next trigger (an agent's --clear is one)
   while IFS=$'\t' read -r id note; do
@@ -113,7 +222,8 @@ marks=$(jq -r "$job_def"' job | select(.investigation) | [.id, (.investigation.t
 live=()
 while IFS=$'\t' read -r mid term fresh; do
   [[ -n $mid ]] || continue
-  if [[ $fresh == true ]] && agent_runs "$term"; then
+  is=$(fate "$mid" "$term")
+  if [[ $is == runs && $fresh == true || $is == cut ]]; then # cut: --pending resumes it
     live+=("$mid in $term")
     if [[ $mid == "$id" ]]; then
       echo "$id is already being investigated in $term" >&2
@@ -129,19 +239,11 @@ if ((${#live[@]} >= max)); then
   exit 3
 fi
 
-# The agent must be marked right after it starts, which needs the queue: don't start one while it is busy.
-# (opened for reading: flock would create the file, wherever a symlink leads)
-if [[ -e $jobs/.lock ]] && ! flock -w 300 9 9<"$jobs/.lock"; then
-  echo "the queue is busy: no investigation started, try again later" >&2
-  exit 75
-fi
-
 slug=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-20 | sed -E 's/-+$//')
 name=investigate-${slug:-job}
 # a finished investigation of the same job keeps its tab (and name) for the summary: this one gets a time suffix
 if hc ls --json | jq -e --arg n "$name" '.terminals[] | select(.state == "live" and .name == $n)' >/dev/null; then
-  name=investigate-${slug:0:14}-$(date +%H%M)
-  name=${name/--/-}
+  name=$(rename "$name")
 fi
 stem=${id:0:80} # langrepack's merge log dirs are <yyyymmdd-hhmmss>-<stem>
 mapfile -t dirs < <(find "$logs" -mindepth 1 -maxdepth 1 -type d -name "????????-??????-$stem" ! -name '*[[:cntrl:]]*' 2>/dev/null | sort)
@@ -150,7 +252,8 @@ mapfile -t dirs < <(find "$logs" -mindepth 1 -maxdepth 1 -type d -name "????????
 owner=$(hc ls --json | jq -r '[.terminals[] | select(.state == "live" and .where == "langrepack / langrepack") | .address][0] // ""')
 
 mkdir -p "$work/briefs" "$HOME/langrepack-investigations"
-brief=$work/briefs/$(date +%F)--$name--brief.md
+session=ses_$(od -An -N13 -tx1 /dev/urandom | tr -d ' \n') # fresh, before the brief: two same-series jobs must not share one
+brief=$work/briefs/$(date +%F)--$name--$session--brief.md
 {
   cat <<EOF
 # Brief: investigate langrepack job $id
@@ -197,37 +300,4 @@ Then clear the card's mark: \`langrepack investigating $id --clear "<one-line ou
 EOF
 } >"$brief"
 
-# No shell after the agent, and no --keep: text meant for the agent (an answer, sent as it exits) would run in that shell,
-# and a recovered TUI comes back without --auto. After a reboot the mark is stale: request the investigation again.
-# opencode by its root-owned path, not PATH: that one is the sandbox wrapper. --auto: nobody is there to approve.
-# `models` first: it waits until this folder's providers are loaded. The TUI doesn't, and sent --prompt to whatever model
-# it had by then instead of the configured default.
-# shellcheck disable=SC2016 # $1/$2 are for the inner zsh
-addr=$(hc run --bg --json --no-parent --name "$name" --cwd "$work" --label "herdr.space=$space" -- \
-  zsh -lic '"$1" models >/dev/null; exec "$1" --auto --prompt "Read $2 and do it."' zsh "${LANGREPACK_OPENCODE:?}" "$brief" |
-  jq -r .address)
-if [[ -z $addr || $addr == null ]]; then
-  echo "hc run failed: no terminal started" >&2
-  exit 1
-fi
-
-# the wrapper takes a few seconds; before bwrap runs, the mark would look stale to the next request
-for _ in $(seq 60); do
-  ! agent_runs "$addr" || break
-  sleep 1
-done
-if ! agent_runs "$addr"; then
-  hc kill "$addr" >/dev/null || echo "warning: could not end $addr" >&2
-  echo "$name: no sandboxed opencode came up in $addr, so it was ended" >&2
-  exit 1
-fi
-
-# marked before it gets a tab. No mark = the request stays open and the next trigger starts another: end this one
-if mark investigating --terminal "$addr" -- "$id" "$note"; then
-  place_tab "$addr" "$name" || echo "warning: $name ($addr) runs, but its tab could not be added to the layout" >&2
-  echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
-  exit 0
-fi
-hc kill "$addr" >/dev/null || echo "warning: could not end $addr" >&2
-echo "$name: the card could not be marked investigating, so $addr was ended" >&2
-exit 1
+launch "$id" "$name" "$brief" "$session" "$note"

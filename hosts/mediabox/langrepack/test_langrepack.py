@@ -80,6 +80,18 @@ class Queue(unittest.TestCase):
             self.assertEqual([j["id"] for j in lr.load_jobs()], ["good"])
             self.assertEqual(lr.load_jobs(["--clear"]) + lr.load_season_donors(), [])
 
+    def test_enqueued_ids_never_start_with_a_dash_or_dot(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lr, "probe", lambda path: media(audio=("bel",))), \
+                mock.patch("builtins.print"):
+            film, show = os.path.join(d, "-.Film (2001)", "-.Film.2001.mkv"), os.path.join(d, "...Show (2012)")
+            for f in (film, os.path.join(show, "S01E02.mkv")):
+                os.mkdir(os.path.dirname(f))
+                open(f, "w").close()
+            args = {"title": None, "year": None, "alt": None, "lang": None}
+            self.assertEqual(lr.cmd_enqueue(argparse.Namespace(file=film, **args)), 0)
+            self.assertEqual(lr.cmd_enqueue_series(argparse.Namespace(dir=show, force_lang=False, track_langs=None, **args)), 0)
+        self.assertEqual([j["id"] for j in lr.load_jobs()], ["Film.2001", "Show.S01E002"])
+
     def test_save_does_not_follow_symlinks(self):
         """A sandboxed agent owns jobs/ and out/ too: planted symlinks must not lead a save into eugene's home."""
         self.add("film", "review", candidates=[1])

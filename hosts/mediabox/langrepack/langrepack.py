@@ -801,7 +801,7 @@ def write_file(path, text):
         try:
             with open(fd, "w", encoding="utf-8") as f:
                 f.write(text)
-            os.chmod(tmp, 0o664)
+                os.fchmod(f.fileno(), 0o664)
             os.replace(tmp, os.path.join(d, os.path.basename(path)))
         except BaseException:
             os.unlink(tmp)
@@ -817,6 +817,11 @@ def out_folder(jid):
             if e.is_symlink():
                 os.unlink(e.path)
     return d
+
+
+def slug(text, n):
+    """text as (the start of) a job id: a leading '-' or '.' would make an id read_job skips."""
+    return re.sub(r"[^\w.-]+", "_", text).lstrip("-.")[:n]
 
 
 def read_job(jid):
@@ -907,7 +912,7 @@ def cmd_enqueue(a):
     if not title:
         print("no title in the folder or file name: pass --title and --year", file=sys.stderr)
         return 2
-    jid = re.sub(r"[^\w.-]+", "_", os.path.splitext(os.path.basename(path))[0])[:100]
+    jid = slug(os.path.splitext(os.path.basename(path))[0], 100)
     if os.path.exists(job_path(jid)):
         print(f"job exists: {jid}", file=sys.stderr)
         return 2
@@ -2008,7 +2013,7 @@ def cmd_enqueue_series(a):
     root = os.path.realpath(a.dir)
     title, year = guess_title(os.path.join(root, "x"))
     title, year = a.title or title or os.path.basename(root), a.year or year
-    slug = re.sub(r"[^\w.-]+", "_", title)[:60]
+    series = slug(title, 60)
     eps, skipped = {}, []
     for dp, _, fs in os.walk(root):
         for f in sorted(fs):
@@ -2029,7 +2034,7 @@ def cmd_enqueue_series(a):
                 eps[(s_, e)] = path
     made = {}
     for (s_, e), path in sorted(eps.items()):
-        jid = f"{slug}.S{s_:02d}E{e:03d}"
+        jid = f"{series}.S{s_:02d}E{e:03d}"
         old = load_jobs([jid])
         if old and not (old[0]["state"] == "confirm_lang" and (a.lang or a.track_langs)):
             skipped.append(f"{jid}: job exists")

@@ -36,17 +36,29 @@ in {
     };
     services.langrepack-investigate = {
       Unit = {
-        Description = "langrepack: start the oldest requested investigation (one at a time)";
+        Description = "langrepack: pass on answers, resume interrupted investigations, start requested ones";
+        After = ["herdr-core-autostart.service"];
+        # a deploy leaves a running one alone (sd-switch: keep the old), and with Type=exec does not wait for it
+        X-RestartIfChanged = false;
         # the timer saves many job files in a burst; systemd's default start limit (5 in 10 s) then failed the path
         # unit for good (unit-start-limit-hit) and web requests sat unseen. A run with nothing to do takes a moment.
         StartLimitIntervalSec = 0;
       };
       Service = {
-        Type = "oneshot";
+        Type = "exec";
         ExecStart = "${investigate}/bin/langrepack-investigate --pending";
         # eugene's profile: hc, zsh; the system: langrepack
         Environment = ["PATH=/etc/profiles/per-user/eugene/bin:/run/current-system/sw/bin"];
       };
+    };
+    # at boot, and for what no job change announces: an agent that ended or was cut off, an answer or start that had to wait
+    timers.langrepack-investigate = {
+      Unit.Description = "langrepack: look after investigations";
+      Timer = {
+        OnStartupSec = "1min";
+        OnUnitInactiveSec = "10min";
+      };
+      Install.WantedBy = ["timers.target"];
     };
   };
 }
