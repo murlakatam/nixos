@@ -32,7 +32,7 @@ stub nix "echo $t/new"
 stub nix-env "echo \"nix-env \$*\" >>$t/calls; echo \"\$4\" >$t/profile"
 for c in ping curl; do stub "$c" "echo \"$c \$*\" >>$t/calls"; done
 stub sleep ':'
-stub systemctl 'exit 0'
+stub systemctl "[ \"\$1\" = reset-failed ] || exit 0; echo \"\$*\" >>$t/calls; exit 1" # its failure must not matter
 stub ip 'case "$*" in *addr*) echo "2: lan0    inet $LAN_ADDR/24 scope global lan0";; *route*) echo "default via 127.0.0.1 dev lan0";; esac'
 stub tailscale 'case "$1" in ip) echo 127.0.0.1;; status) echo "{\"BackendState\":\"Running\",\"Self\":{\"Online\":$TS_ONLINE}}";; esac'
 for g in prev new other; do
@@ -68,20 +68,20 @@ run() {
 
 run "bad argument refused" 64 prev "" 'x;rm'
 run "sha that is not origin/main's head refused" 65 prev "" 0000000000000000000000000000000000000000
-run "happy path: test, health, profile, switch" 0 new "new test;nix-env;new switch" "$sha"
+run "happy path: test, health, profile, switch" 0 new "reset-failed langrepack.service;new test;nix-env;new switch" "$sha"
 CURRENT=new PROFILE=new run "already running: no activation" 0 new "" main
-run "sshd unreachable -> rollback" 1 prev "new test;prev test" main LAN_ADDR=192.0.2.1
-run "tailscale offline -> rollback" 1 prev "new test;prev test" main TS_ONLINE=false
-run "test activation fails -> rollback" 1 prev "new test;prev test" main NEW_STC_RC=1
+run "sshd unreachable -> rollback" 1 prev "reset-failed langrepack.service;new test;prev test" main LAN_ADDR=192.0.2.1
+run "tailscale offline -> rollback" 1 prev "reset-failed langrepack.service;new test;prev test" main TS_ONLINE=false
+run "test activation fails -> rollback" 1 prev "reset-failed langrepack.service;new test;prev test" main NEW_STC_RC=1
 
 # ExecStopPost after a crash between test and switch.
 echo "$t/prev" >"$t/state/rollback-to"
 CURRENT=new run "ExecStopPost --rollback re-activates previous" 0 prev "prev test" --rollback
-PROFILE=other WANT_PROFILE=other run "health check fails, other boot default: left alone" 1 prev "new test;prev test" main TS_ONLINE=false
-PENDING="$t/prev" PROFILE=other WANT_PROFILE=new SAVED=other run "final switch fails: left to ExecStopPost" 4 new "new test;nix-env;new switch" main NEW_FAILS=switch
+PROFILE=other WANT_PROFILE=other run "health check fails, other boot default: left alone" 1 prev "reset-failed langrepack.service;new test;prev test" main TS_ONLINE=false
+PENDING="$t/prev" PROFILE=other WANT_PROFILE=new SAVED=other run "final switch fails: left to ExecStopPost" 4 new "reset-failed langrepack.service;new test;nix-env;new switch" main NEW_FAILS=switch
 CURRENT=new PROFILE=new WANT_PROFILE=other run "ExecStopPost --rollback restores that boot default" 0 prev "nix-env;other boot;prev test" --rollback
 echo "$t/other" >"$t/state/boot-default" # left by a crash
-PROFILE=prev WANT_PROFILE=prev run "a new deploy forgets an old saved boot default" 1 prev "new test;prev test" main TS_ONLINE=false
+PROFILE=prev WANT_PROFILE=prev run "a new deploy forgets an old saved boot default" 1 prev "reset-failed langrepack.service;new test;prev test" main TS_ONLINE=false
 run "ExecStopPost --rollback with nothing pending is a no-op" 0 prev "" --rollback
 
 exec 9>"$t/state/lock"
@@ -90,7 +90,7 @@ echo "$t/prev" >"$t/state/rollback-to"
 CURRENT=new PROFILE=new PENDING="$t/prev" run "ExecStopPost --rollback leaves a running deploy alone" 0 new "" --rollback
 rm "$t/state/rollback-to"
 (command sleep 3; flock -u 9) &
-run "concurrent deploy waits for the lock" 0 new "new test;nix-env;new switch" main
+run "concurrent deploy waits for the lock" 0 new "reset-failed langrepack.service;new test;nix-env;new switch" main
 exec 9>&-
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

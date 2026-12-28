@@ -84,6 +84,8 @@ fi
 rm -f "$boot_default"
 echo "$prev" >"$pending"
 note "test-activate $want: $out (previous $prev)"
+# switch-to-configuration exits 4 for any failed unit: a langrepack tick that crashed must not block every deploy.
+systemctl reset-failed langrepack.service || true
 if ! "$out/bin/switch-to-configuration" test; then
   rollback "switch-to-configuration test failed"
   exit 1
