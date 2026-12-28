@@ -36,6 +36,15 @@ class Messages(unittest.TestCase):
         self.assertIn("• fix: z", m)  # a summary never hides the other commits
         self.assertNotIn("+", m.replace("+11", ""))  # no diffstat
 
+    def test_long_subjects_hide_nothing(self):
+        for ch in "x&":
+            commits = [ch * 5000] * 9 + ["the last one", "over the limit"]
+            m = b.request_message(A, commits[0], P, commits, ch * b.SUMMARY_MAX)
+            self.assertLess(len(m), 4000)  # send() cuts there
+            for part in ("• the last one", "• … 1 more", "compare</a>"):
+                self.assertIn(part, m)
+            self.assertNotRegex(m, r"&(?!amp;)")  # no half entity: Telegram would refuse the message
+
     def test_request_without_summary(self):
         commits = [f"c{i}" for i in range(12)]
         m = b.request_message(A, "c0", P, commits, "")

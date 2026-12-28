@@ -37,6 +37,7 @@ DEPLOY_LOG = "/var/log/mediabox-deploy/deploy.log"
 EXPIRE_S = 15 * 60
 MAX_SUBJECTS = 10
 SUMMARY_MAX = 400
+SUBJECT_MAX = 150
 KEEP_STATES = 30
 FINAL_STATES = {"deployed", "failed", "denied", "expired", "superseded"}
 EMOJI = {"building": "👍", "deployed": "✅", "failed": "❌", "denied": "🚫", "expired": "⌛", "superseded": "↪️"}
@@ -59,6 +60,12 @@ def esc(s):
     return html.escape(s, quote=False)
 
 
+def esc_cap(s, n):
+    """Escaped and at most n characters after escaping (send() cuts the whole message), never half an entity."""
+    s = esc(s)
+    return s if len(s) <= n else re.sub(r"&[^;]*$", "", s[:n - 1]) + "…"
+
+
 def short(sha):
     return sha[:7] if sha else "an unknown revision"
 
@@ -79,11 +86,11 @@ def tidy(reason):
 
 def request_message(sha, subject, run, commits, summary):
     """commits: subjects of run..sha (newest first), or None if run is unknown or not an ancestor."""
-    out = [f"🛎 <b>Deploy request</b> <code>{sha[:7]}</code>", esc(subject)]
+    out = [f"🛎 <b>Deploy request</b> <code>{sha[:7]}</code>", esc_cap(subject, SUBJECT_MAX)]
     if summary:
-        out += ["", f"<b>Agent:</b> {esc(summary)}"]
+        out += ["", f"<b>Agent:</b> {esc_cap(summary, SUMMARY_MAX)}"]
     if commits and len(commits) > 1:  # always: a summary must not hide what else is in the deploy
-        out += [""] + [f"• {esc(c)}" for c in commits[:MAX_SUBJECTS]]
+        out += [""] + [f"• {esc_cap(c, SUBJECT_MAX)}" for c in commits[:MAX_SUBJECTS]]
         if len(commits) > MAX_SUBJECTS:
             out.append(f"• … {len(commits) - MAX_SUBJECTS} more")
     out.append("")
