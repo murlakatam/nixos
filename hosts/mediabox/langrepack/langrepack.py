@@ -1280,6 +1280,17 @@ def retag(p, out):
     os.chmod(out, 0o664)
 
 
+def remux_loss(p, q):
+    """What a plain remux (probe q) lost of its source (probe p), or None. mkvmerge only warns about a damaged source."""
+    if abs((p["duration"] or 0) - (q["duration"] or 0)) > 1:
+        return f"lasts {q['duration'] or 0:.1f} s, the library file {p['duration'] or 0:.1f} s"
+    for t in ("video", "audio", "subtitle"):
+        a, b = (sum(s["type"] == t for s in x["streams"]) for x in (p, q))
+        if a != b:
+            return f"has {b} {t} tracks, the library file {a}"
+    return None
+
+
 def pick_donor(j):
     """(file, donor_tracks, donor_langs) or (None, reason) for review. One rus track; eng too if the base lacks it."""
     files = j["donor"]["files"]
@@ -1444,6 +1455,9 @@ def work_one(j):
         if not needs_retag(p) and not any(s.get("lang_set") for s in audio(p)):
             return save(j, "done", "order and flags already right")
         retag(p, out)
+        lost = remux_loss(p, probe(out))
+        if lost:
+            return save(j, "review", f"retag not swapped, library unchanged: the new file {lost}")
         return swap(j, out, st)
     base, base_lang = j.get("remerge_base") or j["path"], j.get("lang")
     if j.get("bel_base"):

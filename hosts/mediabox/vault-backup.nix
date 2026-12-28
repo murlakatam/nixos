@@ -127,7 +127,9 @@
         dsts=("$BACKUP/langrepack-jobs")
         [ "$B2" = 1 ] && dsts+=("$SVC_MIRROR2/langrepack-jobs")
         for dst in "''${dsts[@]}"; do
-          mkdir -p "$dst" && rsync -a "$JOBS/" "$dst/" && echo "copied $JOBS -> $dst"
+          mkdir -p "$dst" # one command per line: set -e ignores a failure inside an && chain
+          rsync -a "$JOBS/" "$dst/"
+          echo "copied $JOBS -> $dst"
         done
       fi
 

@@ -474,6 +474,8 @@ def get_bytes(url, dest, headers=None):
                 mode = "ab" if have and r.status == 206 else "wb"
                 with open(part, mode) as f:
                     shutil.copyfileobj(r, f, 1 << 20)
+                if r.length:  # bytes of Content-Length still missing: read(n) ends quietly on a closed connection
+                    raise OSError(f"connection closed {r.length} bytes early")
             os.replace(part, dest)
             return os.path.getsize(dest)
         except urllib.error.HTTPError as e:
@@ -755,7 +757,12 @@ def run_request(req, status):
                 fetch_drive(src, work, dest, req["audioOnly"], label, status)
             else:
                 raise ApiChanged(f"{label}: unknown host {src['host']} ({src.get('url')})")
-            dur = check_subs(dest, label) if subs_only else check_output(dest, req["audioOnly"], src.get("duration"), label)
+            try:
+                dur = check_subs(dest, label) if subs_only else check_output(dest, req["audioOnly"], src.get("duration"), label)
+            except Exception:  # else a rerun finds it "already there", or builds it again from the same bad parts
+                os.remove(dest)
+                shutil.rmtree(work)
+                raise
             shutil.rmtree(work)
             size = os.path.getsize(dest)
             status.line(f"{label}: ok {os.path.basename(dest)} ({size / 1e9:.2f} GB, {hms(dur)}, {time.time() - t0:.0f} s)")
