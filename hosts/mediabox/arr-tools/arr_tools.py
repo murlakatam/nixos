@@ -1380,6 +1380,7 @@ def arr_move(m, arr, kind, idkey, args):
     queued = [r for r in (arr.get("queue", pageSize=500).get("records") or []) if r.get(idkey) == iid]
     if queued:
         raise OpError(f"{kind} {iid} has {len(queued)} queue item(s); move it once they are imported or removed")
+    langrepack_busy(os.path.realpath(cur))
     had_files = os.path.isdir(cur)
     with m.lock:  # not during a library.swap
         obj["path"], obj["rootFolderPath"] = new, root
@@ -1469,8 +1470,8 @@ IMPORT_WAIT = 90  # s; a hardlink ManualImport finishes in seconds
 
 
 def langrepack_busy(path):
-    """Refuse while an active langrepack job holds this library file (its swap would then refuse anyway:
-    it passes --expect-inode/--expect-mtime, so this check only spares a wasted merge)."""
+    """Refuse while an active langrepack job holds this library file, or one in this folder. For a file its swap would
+    refuse anyway (--expect-inode/--expect-mtime), so there this only spares a wasted merge."""
     try:
         names = [n for n in os.listdir(JOBS) if n.endswith(".json")]
     except OSError:
@@ -1482,8 +1483,8 @@ def langrepack_busy(path):
         except (OSError, ValueError):
             continue
         if isinstance(job, dict) and job.get("state") in JOB_ACTIVE and \
-                os.path.realpath(str(job.get("path") or "/")) == path:
-            raise OpError(f"langrepack job {n[:-5]} is {job['state']} on this file; wait or ask langrepack")
+                in_root(os.path.realpath(str(job.get("path") or "/")), path):
+            raise OpError(f"langrepack job {n[:-5]} is {job['state']} on {job['path']}; wait or ask langrepack")
 
 
 def wait_command(arr, cid):
@@ -1786,6 +1787,12 @@ def peer_uid(conn):
     return struct.unpack("3i", creds)[1]
 
 
+# Users not listed here may call every op. langrepack parses downloaded files: only what langrepack.py calls.
+USER_OPS = {"langrepack": {"library.swap", "library.purge-replaced", "plex.scan", "prowlarr.search", "transmission.add",
+                           "transmission.files", "transmission.list", "transmission.nudge", "transmission.remove",
+                           "transmission.select", "transmission.unlimit"}}
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         uid = peer_uid(self.connection)
@@ -1800,6 +1807,8 @@ class Handler(socketserver.StreamRequestHandler):
             op, args = req.get("op", "?"), req.get("args") or {}
             if op not in OPS or not isinstance(args, dict):
                 raise OpError(f"unknown op (known: {', '.join(sorted(OPS))})")
+            if op not in self.server.allowed[uid]:
+                raise OpError("op not allowed for this user")
             upstream, fn = OPS[op]
             reply = {"ok": True, "result": fn(getattr(self.server, upstream), args)}
             status = "ok"
@@ -1824,7 +1833,7 @@ def credential(name):
 
 def serve():
     key = credential("radarr-apikey")
-    allowed = {pwd.getpwnam(u).pw_uid for u in os.environ["ARR_TOOLS_USERS"].split()}
+    allowed = {pwd.getpwnam(u).pw_uid: USER_OPS.get(u, OPS) for u in os.environ["ARR_TOOLS_USERS"].split()}
     if os.path.exists(SOCK):
         os.unlink(SOCK)
     srv = Server(SOCK, Handler)

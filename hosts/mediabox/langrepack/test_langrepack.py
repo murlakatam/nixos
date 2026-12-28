@@ -1,6 +1,8 @@
 """Unit tests for langrepack.py (no media, no arr-tools). Run from anywhere:
   nix shell --impure --expr 'with import <nixpkgs> {}; python3.withPackages (p: [p.numpy])' -c python3 -B hosts/mediabox/langrepack/test_langrepack.py
 """
+import argparse
+import json
 import os
 import sys
 import tempfile
@@ -40,6 +42,78 @@ class Retag(unittest.TestCase):
     def test_lossy_output_is_not_swapped(self):
         for new in (media(5000.0), media(None), media(audio=("bel",)), media(subs=0)):
             self.assertEqual(self.run_retag(new), "review")
+
+
+class Queue(unittest.TestCase):
+    """Job files in a temporary queue; arr-tools is a dict op -> (result, error)."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.replies, self.calls = {}, []
+
+        def arr(op, *args, timeout=None):
+            self.calls.append(op)
+            return self.replies[op]
+        p = mock.patch.multiple(lr, JOBS=d.name, OUT_DIR=os.path.join(d.name, "out"), arr=arr)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def add(self, jid, state, **kw):
+        lr.save({"id": jid, "title": jid, "path": f"/x/{jid}.mkv", **kw}, state)
+
+    def job(self, jid):
+        with open(lr.job_path(jid)) as f:
+            return json.load(f)
+
+    def drop_season(self):
+        with mock.patch("builtins.print"):
+            return lr.cmd_drop_season(argparse.Namespace(key="X.S01", why="wrong show"))
+
+    def season(self):
+        pack = {"torrent": 7, "name": "pack", "title": "pack"}
+        self.add("donors/X.S01", "ready", donor=pack)
+        for ep, state in ((1, "ready"), (2, "review"), (3, "done")):
+            self.add(f"X.S01E00{ep}", state, episode=ep, donor_key="X.S01", donor=pack)
+        self.replies = {"transmission.list": ([{"id": 7, "name": "pack"}], None), "transmission.remove": ({}, None)}
+        return pack
+
+    def test_drop_season_with_unfinished_episodes(self):
+        self.season()
+        self.assertEqual(self.drop_season(), 0)
+        self.assertIn("transmission.remove", self.calls)
+        self.assertEqual([self.job(f"X.S01E00{e}")["state"] for e in (1, 2, 3)], ["need_rus", "need_rus", "done"])
+        self.assertIsNone(self.job("X.S01E001")["donor"])
+
+    def test_drop_season_keeps_a_pack_others_use(self):
+        self.add("film", "ready", donor=self.season())
+        self.assertEqual(self.drop_season(), 2)
+        self.assertEqual(self.calls, [])
+
+    def next_base(self, err):
+        self.add("film", "bel_found", bel_hits=[{"title": "r", "handle": "h", "score": 1}])
+        self.replies = {"transmission.add": (None, err)}
+        lr.next_base(self.job("film"))
+        return self.job("film")["state"]
+
+    def test_expired_handle_waits_for_a_new_search(self):
+        self.assertEqual(self.next_base("unknown or expired release handle (handles live 24 h and are lost on a restart; search again)"),
+                         "rus_only")
+
+    def test_other_add_errors_are_retried(self):
+        self.assertEqual(self.next_base("timeout"), "bel_found")
+
+    def test_a_crashing_job_does_not_stop_the_run(self):
+        self.add("a", "donor_download", donor={})
+        self.add("b", "donor_download", donor={})
+        seen = []
+
+        def check(j, slot="donor"):
+            seen.append(j["id"])
+            raise KeyError("torrent")
+        with mock.patch.object(lr, "check_download", check), mock.patch("builtins.print"):
+            lr.step_jobs(None)
+        self.assertEqual(seen, ["a", "b"])
 
 
 if __name__ == "__main__":

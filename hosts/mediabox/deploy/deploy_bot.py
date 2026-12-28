@@ -240,13 +240,30 @@ def describe(sha, summary):
 
 # --- flow --------------------------------------------------------------------------------------
 
+def deploying(sha):
+    """Its unit is still at work. The state alone can be stale: a bot restart loses a failed build's end."""
+    if (get_state(sha) or {}).get("state") != "building":
+        return False
+    return subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", f"mediabox-deploy@{sha}.service"],
+                          capture_output=True, text=True).stdout.strip() == "activating"
+
+
+def end_request(p, state, text):
+    """A request that ended without a deploy. A re-deploy request of a live commit leaves that commit deployed."""
+    set_state(p["sha"], state, text)
+    if p["deployed"]:
+        record(p["sha"], "deployed", p["deployed"]["text"])
+
+
 def request(summary):
     global pending
     sha = fetch_head()
+    if deploying(sha):
+        return f"already building {sha}"
     with lock:
         if pending and pending["sha"] == sha and pending["expires"] > time.time():
             return f"already waiting for approval of {sha}"
-        old = pending
+        old, was = pending, get_state(sha)
         nonce = secrets.token_hex(8)
         kb = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"a:{nonce}"},
                                    {"text": "Deny", "callback_data": f"d:{nonce}"}]]}
@@ -254,10 +271,10 @@ def request(summary):
         if not msg:
             return "could not send the Telegram message; nothing requested"
         pending = {"nonce": nonce, "sha": sha, "message_id": msg["message_id"],
-                   "expires": time.time() + EXPIRE_S}
+                   "expires": time.time() + EXPIRE_S, "deployed": was if was and was["state"] == "deployed" else None}
     if old:
         tg("editMessageReplyMarkup", chat_id=OWNER, message_id=old["message_id"])
-        set_state(old["sha"], "superseded", f"replaced by a request for {sha[:7]}")
+        end_request(old, "superseded", f"replaced by a request for {sha[:7]}")
     record(sha, "requested", subject(sha))
     return f"requested {sha}; waiting for approval in Telegram ({EXPIRE_S // 60} min)"
 
@@ -319,12 +336,12 @@ def on_callback(cq):
         pending = None  # one-shot
     tg("editMessageReplyMarkup", chat_id=OWNER, message_id=p["message_id"])
     if p["expires"] < time.time():
-        set_state(p["sha"], "expired", "not approved in time; nothing changed")
+        end_request(p, "expired", "not approved in time; nothing changed")
     elif kind == "a":
         set_state(p["sha"], "building", "building, test-activating, health check…")
         threading.Thread(target=deploy, args=(p["sha"],), daemon=True).start()
     else:
-        set_state(p["sha"], "denied", "nothing changed")
+        end_request(p, "denied", "nothing changed")
 
 
 def expire_pending():
@@ -335,7 +352,7 @@ def expire_pending():
             return
         pending = None
     tg("editMessageReplyMarkup", chat_id=OWNER, message_id=p["message_id"])
-    set_state(p["sha"], "expired", "not approved in time; nothing changed")
+    end_request(p, "expired", "not approved in time; nothing changed")
 
 
 def poll_telegram():
@@ -469,7 +486,7 @@ def watch_loop(sha, term, interval, limit):
 def client_request(summary):
     reply = ask("request " + clean_summary(summary) if summary else "request")
     print(reply, end="")
-    m = re.match(rf"(?:requested|already waiting for approval of) ({SHA})", reply)
+    m = re.match(rf"(?:requested|already waiting for approval of|already building) ({SHA})", reply)
     # The opencode sandbox unsets HC_TERMINAL_ID; its `hc send` takes the second one.
     term = os.environ.get("HC_TERMINAL_ID") or os.environ.get("OPENCODE_REPORT_FROM")
     if not m:

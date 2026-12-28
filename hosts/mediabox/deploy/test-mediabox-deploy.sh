@@ -27,16 +27,17 @@ sha=$(git -C "$t/w" rev-parse HEAD)
 
 stub() { printf '#!%s\nPATH=${PATH#*:}\n%s\n' "$shell" "$2" >"$t/stub/$1"; chmod +x "$t/stub/$1"; }
 stub id 'echo 0'
-stub readlink "[ \"\$2\" = /run/current-system ] && exec cat $t/current; exec readlink \"\$@\""
+stub readlink "[ \"\$2\" = /run/current-system ] && exec cat $t/current; [ \"\$2\" = /nix/var/nix/profiles/system ] && exec cat $t/profile; exec readlink \"\$@\""
 stub nix "echo $t/new"
-for c in nix-env ping curl; do stub "$c" "echo \"$c \$*\" >>$t/calls"; done
+stub nix-env "echo \"nix-env \$*\" >>$t/calls; echo \"\$4\" >$t/profile"
+for c in ping curl; do stub "$c" "echo \"$c \$*\" >>$t/calls"; done
 stub sleep ':'
 stub systemctl 'exit 0'
 stub ip 'case "$*" in *addr*) echo "2: lan0    inet $LAN_ADDR/24 scope global lan0";; *route*) echo "default via 127.0.0.1 dev lan0";; esac'
 stub tailscale 'case "$1" in ip) echo 127.0.0.1;; status) echo "{\"BackendState\":\"Running\",\"Self\":{\"Online\":$TS_ONLINE}}";; esac'
 for g in prev new; do
-  printf '#!%s\nPATH=${PATH#*:}\necho "%s $1" >>%s/calls\n[ "%s" = new ] && [ -n "${NEW_STC_RC:-}" ] && exit "$NEW_STC_RC"\necho %s >%s/current\n' \
-    "$shell" "$g" "$t" "$g" "$t/$g" "$t" >"$t/$g/bin/switch-to-configuration"
+  printf '#!%s\nPATH=${PATH#*:}\necho "%s $1" >>%s/calls\n[ "%s" = new ] && [ -n "${NEW_STC_RC:-}" ] && exit "$NEW_STC_RC"\n[ "%s $1" = "new ${NEW_FAILS:-}" ] && exit 4\necho %s >%s/current\n' \
+    "$shell" "$g" "$t" "$g" "$g" "$t/$g" "$t" >"$t/$g/bin/switch-to-configuration"
   chmod +x "$t/$g/bin/switch-to-configuration"
 done
 
@@ -46,6 +47,7 @@ run() {
   local name=$1 want_rc=$2 want_cur=$3 want_calls=$4 arg=$5 rc cur calls
   shift 5
   echo "$t/${CURRENT:-prev}" >"$t/current"
+  echo "$t/${PROFILE:-prev}" >"$t/profile"
   : >"$t/calls"
   rc=0
   env -i PATH="$t/stub:$rt" STATE_DIRECTORY="$t/state" LOGS_DIRECTORY="$t/logs" REPO_URL="$t/repo.git" \
@@ -73,6 +75,9 @@ run "test activation fails -> rollback" 1 prev "new test;prev test" main NEW_STC
 # ExecStopPost after a crash between test and switch.
 echo "$t/prev" >"$t/state/rollback-to"
 CURRENT=new run "ExecStopPost --rollback re-activates previous" 0 prev "prev test" --rollback
+PENDING="$t/prev" run "final switch fails: left to ExecStopPost" 4 new "new test;nix-env;new switch" main NEW_FAILS=switch
+CURRENT=new PROFILE=new run "ExecStopPost --rollback after a failed switch resets the boot default" 0 prev "nix-env;prev switch" --rollback
+[ "$(cat "$t/profile")" = "$t/prev" ] || { echo "FAIL system profile not reset"; fails=$((fails + 1)); }
 run "ExecStopPost --rollback with nothing pending is a no-op" 0 prev "" --rollback
 
 exec 9>"$t/state/lock"

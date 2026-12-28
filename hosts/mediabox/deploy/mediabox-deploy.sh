@@ -12,6 +12,7 @@ set -euo pipefail
 state=${STATE_DIRECTORY:?}
 clone=$state/nixos
 pending=$state/rollback-to
+profile=/nix/var/nix/profiles/system
 log=${LOGS_DIRECTORY:?}/deploy.log
 
 note() {
@@ -24,12 +25,16 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 77
 fi
 
-# Return to the system that was running before (still the boot default).
+# Return to the system that was running before (still the boot default, unless the final switch failed or was cut off).
 rollback() {
-  local prev
+  local prev action=test
   prev=$(cat "$pending")
+  if [ "$(readlink -f "$profile")" != "$prev" ]; then
+    nix-env -p "$profile" --set "$prev" || echo "rollback: could not reset the system profile" >&2
+    action=switch # also rewrites the boot menu
+  fi
   note "rollback: activating $prev ($1)"
-  "$prev/bin/switch-to-configuration" test || note "rollback: switch-to-configuration test failed"
+  "$prev/bin/switch-to-configuration" "$action" || note "rollback: switch-to-configuration test failed"
   rm -f "$pending"
 }
 
@@ -109,7 +114,7 @@ until why=$(healthy); do
   sleep 10
 done
 
-nix-env -p /nix/var/nix/profiles/system --set "$out"
+nix-env -p "$profile" --set "$out"
 "$out/bin/switch-to-configuration" switch
 rm -f "$pending"
 note "ok $want: switched to $out"

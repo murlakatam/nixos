@@ -172,10 +172,12 @@ if [[ -z $addr || $addr == null ]]; then
   exit 1
 fi
 
-place_tab "$addr" "$name" || echo "warning: $name ($addr) runs, but its tab could not be added to the layout" >&2
+# marked before it gets a tab. No mark = the request stays open and the next trigger starts another: end this one
 if mark investigating "$id" --terminal "$addr" "$note"; then
+  place_tab "$addr" "$name" || echo "warning: $name ($addr) runs, but its tab could not be added to the layout" >&2
   echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
   exit 0
 fi
-echo "$name: $addr started, but the card could not be marked investigating" >&2
+hc kill "$addr" >/dev/null || echo "warning: could not end $addr" >&2
+echo "$name: the card could not be marked investigating, so $addr was ended" >&2
 exit 1

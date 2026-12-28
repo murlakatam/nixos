@@ -625,9 +625,10 @@ def drive_raw(src, work, label, status):
     if not os.path.exists(raw):
         status.progress(f"{label}: downloading Drive file {src.get('sourceName')} ({(src.get('size') or 0) / 1e9:.2f} GB)")
         get_bytes(DRIVE_DOWNLOAD.format(src["id"]), raw)
-    if src.get("size") and os.path.getsize(raw) != src["size"]:
+    size = os.path.getsize(raw)
+    if src.get("size") and size != src["size"]:
         os.remove(raw)
-        raise RuntimeError(f"{label}: Drive file size {os.path.getsize(raw)} != {src['size']}; removed, retry")
+        raise RuntimeError(f"{label}: Drive file size {size} != {src['size']}; removed, retry")
     return raw
 
 

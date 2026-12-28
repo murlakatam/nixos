@@ -118,7 +118,7 @@ class WithState(unittest.TestCase):
         self.d = tempfile.TemporaryDirectory()
         d = self.d.name
         b.STATES, b.REPORTED, b.DEPLOY_LOG = f"{d}/states.json", f"{d}/last-reported", f"{d}/deploy.log"
-        b.states = {}
+        b.states, b.OWNER = {}, 1
         self.sent = []
         self.orig = b.send, b.running_rev, b.subject
         b.send = lambda text, **kw: self.sent.append(text) or {"message_id": len(self.sent)}
@@ -149,6 +149,31 @@ class WithState(unittest.TestCase):
         b.send = lambda text, **kw: self.sent.append(text) or {"message_id": 1}
         self.assertTrue(b.report_result())
         self.assertEqual(self.sent, ["✅ <b>Deployed</b> <code>aaaaaaa</code>\nmediabox now runs aaaaaaa: subj"])
+
+    def ask_again(self, unit="inactive"):
+        run = mock.Mock(return_value=mock.Mock(stdout=unit + "\n"))
+        with mock.patch.multiple(b, fetch_head=lambda: A, describe=lambda *a: "msg", tg=lambda *a, **kw: None, pending=None), \
+                mock.patch.object(b.subprocess, "run", run):
+            reply = b.request("")
+            if b.pending:
+                b.pending["expires"] = 0
+                b.expire_pending()
+        return reply, b.get_state(A)["state"]
+
+    def test_expired_request_for_a_deployed_commit(self):
+        b.record(A, "deployed", "mediabox now runs it")
+        self.assertEqual(self.ask_again()[1], "deployed")
+        self.assertEqual(b.get_state(A)["text"], "mediabox now runs it")
+
+    def test_expired_request_for_a_new_commit(self):
+        b.record(A, "failed", "x")
+        self.assertEqual(self.ask_again()[1], "expired")
+
+    def test_request_while_building(self):
+        b.record(A, "building", "b")
+        self.assertEqual(self.ask_again("activating"), (f"already building {A}", "building"))
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.ask_again("failed")[0].startswith("requested"))  # stale: its unit ended unseen
 
     def test_status_unknown_and_overview(self):
         self.assertEqual(b.status(A), f"unknown\tno record of {A[:12]}")

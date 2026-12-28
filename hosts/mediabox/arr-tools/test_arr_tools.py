@@ -176,5 +176,48 @@ class AddExtra(unittest.TestCase):
                         a.op_library_add_extra(m, bad)
 
 
+class Langrepack(unittest.TestCase):
+    def test_may_call_exactly_what_it_calls(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "../langrepack/langrepack.py"), encoding="utf-8") as f:
+            called = {op for op in a.re.findall(r'"([a-z]+\.[a-z.-]+)"', f.read()) if op in a.OPS}
+        self.assertEqual(a.USER_OPS["langrepack"], called)
+
+    def call(self, op, allowed):
+        ours, theirs = a.socket.socketpair()
+        with ours, theirs:
+            ours.sendall(a.json.dumps({"op": op}).encode() + b"\n")
+            with mock.patch.dict(a.OPS, {op: ("x", lambda x, args: "ran")}), mock.patch.object(a, "log"):
+                a.Handler(theirs, None, mock.Mock(allowed={os.getuid(): allowed}))
+            return a.json.loads(ours.recv(65536))
+
+    def test_other_ops_are_refused(self):
+        ops = a.USER_OPS["langrepack"]
+        self.assertEqual(self.call("radarr.delete-movie", ops), {"ok": False, "error": "op not allowed for this user"})
+        self.assertTrue(self.call("library.swap", ops)["ok"])
+        self.assertTrue(self.call("radarr.delete-movie", a.OPS)["ok"])
+
+    def test_move_waits_for_active_jobs_in_the_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)
+            cur, jobs = f"{d}/Kids/X (2001)", f"{d}/jobs"
+            for p in (cur, f"{d}/Regular", jobs):
+                os.makedirs(p)
+            arr = mock.Mock()
+            arr.name = "radarr"
+            arr.get = lambda path, **kw: {"rootfolder": [{"path": f"{d}/Kids"}, {"path": f"{d}/Regular"}], "queue": {}}.get(path, {"path": cur})
+            arr.request = lambda *args, **kw: os.rename(cur, f"{d}/Regular/X (2001)")
+            mover = a.Mover(arr, None, None, a.threading.Lock())
+
+            def move(state, path):
+                with open(f"{jobs}/x.json", "w") as f:
+                    a.json.dump({"state": state, "path": path}, f)
+                return a.op_radarr_move(mover, {"id": 1, "root": f"{d}/Regular"})
+            with mock.patch.multiple(a, LIBRARY=d, JOBS=jobs, op_plex_scan=mock.DEFAULT, log=mock.DEFAULT), mock.patch.object(a.time, "sleep"):
+                with self.assertRaisesRegex(a.OpError, "langrepack job x is ready"):
+                    move("ready", f"{cur}/x.mkv")
+                self.assertTrue(move("ready", f"{d}/Kids/X (2001) II/x.mkv")["moved"])  # a folder that only starts the same
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,7 +41,7 @@ langrepack bel-donor <id> <file>  # a job without bel: use an `anibel fetch` fil
                                   # an `anibel fetch --subs` file: only its bel subtitles are added (synced on its audio), then the
                                   # job goes back to its state (rus_only keeps waiting for a dub). Any merge keeps the donor's bel
                                   # subtitles when the base has none (a baravik base keeps the library file's)
-langrepack drop-season <Show.Sxx> <why>  # a wrong season pack (other show, sequel): torrent removed, its episodes in review search again
+langrepack drop-season <Show.Sxx> <why>  # a wrong season pack (other show, sequel): torrent removed, its episodes in review or ready search again
 langrepack season-donor <Show.Sxx> --torrent N "why"  # a season pack by hand (already in Transmission under repack/): the next tick maps and selects its files; one pack may serve several seasons
 langrepack requeue <id> need_rus|ready|retag "why"  # a job in review, after a fix: next donor (this one's torrent
                                   # is removed) / merge again (donor files on disk) / retag (jobs with no donor)

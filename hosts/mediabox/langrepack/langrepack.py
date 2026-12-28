@@ -8,6 +8,7 @@ Slice 3: `search TITLE [--alt T] [--year Y]` ranks baravik/RuTracker candidates 
 Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -792,6 +793,15 @@ def save(j, state=None, note=""):
     os.replace(tmp, job_path(j["id"]))
 
 
+@contextlib.contextmanager
+def guard(jid):
+    """One job of a run's loop: a crash is logged and skips this job, not the rest of the run."""
+    try:
+        yield
+    except Exception:
+        print(f"{jid}: crash, skipped in this run\n{traceback.format_exc()}", file=sys.stderr)
+
+
 def load_jobs(ids=None):
     if not os.path.isdir(JOBS):
         return []
@@ -1182,48 +1192,55 @@ def season_ready(sd):
 def step_jobs(ids):
     jobs = ordered(load_jobs(ids))
     for j in jobs:
-        if j["state"] == "donor_download":
-            check_download(j)
+        with guard(j["id"]):
+            if j["state"] == "donor_download":
+                check_download(j)
     for j in jobs:
-        if j["state"] == "base_download":
-            check_download(j, "bel_base")
+        with guard(j["id"]):
+            if j["state"] == "base_download":
+                check_download(j, "bel_base")
     for sd in load_season_donors():
-        if sd["state"] == "donor_download":
-            check_download(sd)
+        with guard(sd["id"]):
+            if sd["state"] == "donor_download":
+                check_download(sd)
     for sd in load_season_donors("bases"):
-        if sd["state"] == "base_download":
-            check_download(sd, "bel_base")
+        with guard(sd["id"]):
+            if sd["state"] == "base_download":
+                check_download(sd, "bel_base")
     for j in jobs + load_season_donors("bases"):
-        if j["state"] == "bel_found" and in_flight() < MAX_IN_FLIGHT:
-            next_base(j)
+        with guard(j["id"]):
+            if j["state"] == "bel_found" and in_flight() < MAX_IN_FLIGHT:
+                next_base(j)
     for j in jobs:
-        if j["state"] == "need_rus" and "episode" not in j and in_flight() < MAX_IN_FLIGHT:
-            next_donor(j)
+        with guard(j["id"]):
+            if j["state"] == "need_rus" and "episode" not in j and in_flight() < MAX_IN_FLIGHT:
+                next_donor(j)
     waiting = {}  # season key -> its need_rus episodes, in queue order
     for j in ordered(load_jobs(ids)):
         if j["state"] == "need_rus" and j.get("episode") is not None:
             waiting.setdefault(season_key(j), []).append(j)
     have = {sd["id"].split("/", 1)[1]: sd for sd in load_season_donors()}
     for key, eps in waiting.items():
-        sd = have.get(key)
-        if sd and sd["state"] == "ready":
-            # the pack is here but has no file for these (enqueued after it was mapped): say so instead of waiting silently
-            for j in eps:
-                note = f"waiting: season pack {sd['donor']['torrent']} has no file for this episode (season donor busy)"
-                if j["history"][-1]["note"] != note:
-                    save(j, None, note)
-            continue
-        if sd and sd["state"] == "done":
-            sd["tried"] = []  # season finished and its pack removed: search again for the late episodes, old packs included
-        elif sd and sd["state"] != "need_rus":
-            continue  # downloading, or review: no donor left
-        if in_flight() >= MAX_IN_FLIGHT:
-            break
-        e0 = eps[0]
-        sd = sd or {"id": f"donors/{key}", "title": e0["title"], "alt": e0.get("alt", []), "year": e0.get("year"),
-                    "season": e0["season"], "tried": [], "donor": None, "created": int(time.time())}
-        sd["eps"] = sorted(j["episode"] for j in eps)
-        next_donor(sd)
+        with guard(key):
+            sd = have.get(key)
+            if sd and sd["state"] == "ready":
+                # the pack is here but has no file for these (enqueued after it was mapped): say so instead of waiting silently
+                for j in eps:
+                    note = f"waiting: season pack {sd['donor']['torrent']} has no file for this episode (season donor busy)"
+                    if j["history"][-1]["note"] != note:
+                        save(j, None, note)
+                continue
+            if sd and sd["state"] == "done":
+                sd["tried"] = []  # season finished and its pack removed: search again for the late episodes, old packs included
+            elif sd and sd["state"] != "need_rus":
+                continue  # downloading, or review: no donor left
+            if in_flight() >= MAX_IN_FLIGHT:
+                break
+            e0 = eps[0]
+            sd = sd or {"id": f"donors/{key}", "title": e0["title"], "alt": e0.get("alt", []), "year": e0.get("year"),
+                        "season": e0["season"], "tried": [], "donor": None, "created": int(time.time())}
+            sd["eps"] = sorted(j["episode"] for j in eps)
+            next_donor(sd)
 
 
 def cmd_step(a):
@@ -1418,12 +1435,13 @@ def cmd_samples(a):
 
 def requested_samples():
     for j in load_jobs():
-        if j.pop("samples_wanted", None):
-            if j["state"] == "review":
-                pick_donor(j)
-                save(j, None, "samples:" + offer_samples(j, j.get("remerge_base") or j["path"], j.get("lang")))
-            else:
-                save(j, None, "clips no longer needed: left review")
+        with guard(j["id"]):
+            if j.pop("samples_wanted", None):
+                if j["state"] == "review":
+                    pick_donor(j)
+                    save(j, None, "samples:" + offer_samples(j, j.get("remerge_base") or j["path"], j.get("lang")))
+                else:
+                    save(j, None, "clips no longer needed: left review")
 
 
 def swap(j, out, st):
@@ -1431,7 +1449,7 @@ def swap(j, out, st):
     r, err = arr("library.swap", "--old", j["path"], "--new", out, "--expect-inode", str(st.st_ino),
                  "--expect-mtime", str(int(st.st_mtime)), timeout=600)
     if err:
-        return save(j, "review", f"swap refused, library unchanged: {err}")
+        return save(j, "review", f"swap error, check the library file: {err}")
     _, perr = arr("plex.scan", "--path", os.path.dirname(j["path"]))
     # the library name may change (.mp4 -> .mkv); the original stays a week under .replaced (`remerge` uses it)
     j["path"], j["kept_at"] = r["new"]["path"], r["old"]["keptAt"]
@@ -1844,7 +1862,7 @@ def cmd_season_donor(a):
 
 def cmd_drop_season(a):
     """A wrong season pack (another show, a sequel): remove its torrent; the season searches again (tried kept) and
-    its episodes in review go back to need_rus. Episodes already merged from it are left alone."""
+    its episodes in review or ready go back to need_rus. Episodes already merged from it are left alone."""
     sd = next((x for x in load_season_donors() if x["id"] == f"donors/{a.key}"), None)
     if not sd or not sd.get("donor") or sd["state"] not in ("ready", "review", "donor_download"):
         print(f"no season donor donors/{a.key} with a pack", file=sys.stderr)
@@ -1852,7 +1870,7 @@ def cmd_drop_season(a):
     if any(j.get("donor_key") == a.key and j["state"] == "merging" for j in load_jobs()):
         print("an episode is merging from this pack (without the queue lock): let it finish first", file=sys.stderr)
         return 2
-    if donor_users(sd["donor"], sd["id"]):
+    if any(o.get("donor_key") != a.key for o in donor_users(sd["donor"], sd["id"])):  # its own episodes don't hold it
         print("other jobs use this torrent (a shared pack): it stays; nothing changed", file=sys.stderr)
         return 2
     t, err = find_torrent(sd["donor"])
@@ -1866,7 +1884,7 @@ def cmd_drop_season(a):
     save(sd, "need_rus", f"pack dropped: {a.why}; " + (f"removed torrent {t['id']}" if t else "torrent already gone"))
     n = 0
     for j in load_jobs():
-        if j.get("donor_key") == a.key and j["state"] == "review":
+        if j.get("donor_key") == a.key and j["state"] in ("review", "ready"):
             j.pop("donor_key", None)
             j.pop("choice", None)
             j["donor"] = None
@@ -2114,6 +2132,8 @@ def next_base(j):
     if not hit:
         return save(j, "rus_only", f"no usable baravik release left (tried {len(tried)}); next weekly re-check")
     added, err = arr("transmission.add", "--release", hit["handle"])
+    if err and "expired release handle" in err:  # they live 24 h: only a new search gives another
+        return save(j, "rus_only", "the search result expired before it was added; next weekly re-check")
     if err:
         return save(j, None, f"add failed, retry next step: {err}")
     tried.append(hit["title"])
@@ -2205,82 +2225,87 @@ def cmd_override(a):
 def cleanup():
     jobs = load_jobs()
     for j in jobs:
-        if j["state"] == "swapped" and j.get("bel_base"):
-            save(j, "done", f"repacked on the baravik base; its torrent seeds {BASE_SEED_DAYS} days")
-        b = j.get("bel_base") or {}
-        if j.get("base_key"):
-            continue  # an episode: its baravik season pack is removed with the season (below)
-        if j["state"] == "done" and b.get("done") and not b.get("removed") and time.time() - b["done"] > BASE_SEED_DAYS * 86400:
-            t, err = find_torrent(b)
-            if t and not err:
-                _, err = arr("transmission.remove", "--id", str(t["id"]))
-            if err:
-                print(f"{j['id']}: baravik base not removed, retry next tick: {err}", file=sys.stderr)
-            else:
-                b["removed"] = int(time.time())
-                save(j, None, f"baravik base seeded {BASE_SEED_DAYS} days; torrent removed")
+        with guard(j["id"]):
+            if j["state"] == "swapped" and j.get("bel_base"):
+                save(j, "done", f"repacked on the baravik base; its torrent seeds {BASE_SEED_DAYS} days")
+            b = j.get("bel_base") or {}
+            if j.get("base_key"):
+                continue  # an episode: its baravik season pack is removed with the season (below)
+            if j["state"] == "done" and b.get("done") and not b.get("removed") and time.time() - b["done"] > BASE_SEED_DAYS * 86400:
+                t, err = find_torrent(b)
+                if t and not err:
+                    _, err = arr("transmission.remove", "--id", str(t["id"]))
+                if err:
+                    print(f"{j['id']}: baravik base not removed, retry next tick: {err}", file=sys.stderr)
+                else:
+                    b["removed"] = int(time.time())
+                    save(j, None, f"baravik base seeded {BASE_SEED_DAYS} days; torrent removed")
     for sd in load_season_donors("bases"):
-        key, b = sd["id"].split("/", 1)[1], sd.get("bel_base") or {}
-        eps = [j for j in load_jobs() if j.get("base_key") == key]
-        if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps) \
-                and time.time() - b.get("done", time.time()) > BASE_SEED_DAYS * 86400:
-            t, err = find_torrent(b)
-            if t and not err:
-                _, err = arr("transmission.remove", "--id", str(t["id"]))
-            if err:
-                print(f"{sd['id']}: baravik pack not removed, retry next tick: {err}", file=sys.stderr)
-            else:
-                save(sd, "done", f"season done, seeded {BASE_SEED_DAYS} days; baravik torrent removed")
+        with guard(sd["id"]):
+            key, b = sd["id"].split("/", 1)[1], sd.get("bel_base") or {}
+            eps = [j for j in load_jobs() if j.get("base_key") == key]
+            if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps) \
+                    and time.time() - b.get("done", time.time()) > BASE_SEED_DAYS * 86400:
+                t, err = find_torrent(b)
+                if t and not err:
+                    _, err = arr("transmission.remove", "--id", str(t["id"]))
+                if err:
+                    print(f"{sd['id']}: baravik pack not removed, retry next tick: {err}", file=sys.stderr)
+                else:
+                    save(sd, "done", f"season done, seeded {BASE_SEED_DAYS} days; baravik torrent removed")
     for j in jobs:
-        if j["state"] == "swapped" and j.get("donor_key"):
-            save(j, "done", "repacked; the season donor stays until every episode is done")
+        with guard(j["id"]):
+            if j["state"] == "swapped" and j.get("donor_key"):
+                save(j, "done", "repacked; the season donor stays until every episode is done")
     for sd in load_season_donors():
-        key = sd["id"].split("/", 1)[1]
-        eps = [j for j in load_jobs() if j.get("donor_key") == key]
-        if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps):
-            if donor_users(sd["donor"], sd["id"]):
-                save(sd, "done", f"season done ({len(eps)} episodes); pack kept, other jobs use it")
-                continue
-            t, err = find_torrent(sd["donor"])
-            if t and not err:
-                _, err = arr("transmission.remove", "--id", str(t["id"]))
-            if err:
-                print(f"{sd['id']}: season donor not removed, retry next tick: {err}", file=sys.stderr)
-            else:
-                save(sd, "done", f"season done ({len(eps)} episodes); donor torrent removed" if t else "season done; torrent already gone")
+        with guard(sd["id"]):
+            key = sd["id"].split("/", 1)[1]
+            eps = [j for j in load_jobs() if j.get("donor_key") == key]
+            if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps):
+                if donor_users(sd["donor"], sd["id"]):
+                    save(sd, "done", f"season done ({len(eps)} episodes); pack kept, other jobs use it")
+                    continue
+                t, err = find_torrent(sd["donor"])
+                if t and not err:
+                    _, err = arr("transmission.remove", "--id", str(t["id"]))
+                if err:
+                    print(f"{sd['id']}: season donor not removed, retry next tick: {err}", file=sys.stderr)
+                else:
+                    save(sd, "done", f"season done ({len(eps)} episodes); donor torrent removed" if t else "season done; torrent already gone")
     for j in load_jobs():
-        if j["state"] != "swapped":
-            continue
-        if (j.get("donor") or {}).get("subs"):
-            d = j.pop("donor")
-            save(j, d["then"], f"bel subtitles added (anibel staging copy kept: anibel rm {os.path.basename(os.path.dirname(d['files'][0]))}); "
-                 f"back to {d['then']}")
-            continue
-        if (j.get("donor") or {}).get("anibel"):
-            save(j, "done", f"repacked; anibel staging copy kept (anibel rm {os.path.basename(os.path.dirname(j['donor']['files'][0]))})")
-            continue
-        donors = [d for d in (j.get("donor"), j.get("fallback_donor")) if d]
-        removed, errs = [], []
-        for d in donors:
-            if donor_users(d, j["id"]):
-                removed.append(f"{d.get('torrent')} kept (other jobs use it)")
+        with guard(j["id"]):
+            if j["state"] != "swapped":
                 continue
-            t, err = find_torrent(d)
-            if t:
-                _, err = arr("transmission.remove", "--id", str(t["id"]))
-            if err and "files still linked" in err and in_library(t["id"]):
-                # its other files are library copies (Black Out's donor: a 2049 pack whose 2036/2048 shorts Radarr
-                # imported): the torrent stays for them, a retry would only fail every tick
-                removed.append(f"{t['id']} kept (its other files are in the library)")
+            if (j.get("donor") or {}).get("subs"):
+                d = j.pop("donor")
+                save(j, d["then"], f"bel subtitles added (anibel staging copy kept: anibel rm {os.path.basename(os.path.dirname(d['files'][0]))}); "
+                     f"back to {d['then']}")
                 continue
-            if err:
-                errs.append(f"{d.get('name') or d['torrent']}: {err}")
+            if (j.get("donor") or {}).get("anibel"):
+                save(j, "done", f"repacked; anibel staging copy kept (anibel rm {os.path.basename(os.path.dirname(j['donor']['files'][0]))})")
+                continue
+            donors = [d for d in (j.get("donor"), j.get("fallback_donor")) if d]
+            removed, errs = [], []
+            for d in donors:
+                if donor_users(d, j["id"]):
+                    removed.append(f"{d.get('torrent')} kept (other jobs use it)")
+                    continue
+                t, err = find_torrent(d)
+                if t:
+                    _, err = arr("transmission.remove", "--id", str(t["id"]))
+                if err and "files still linked" in err and in_library(t["id"]):
+                    # its other files are library copies (Black Out's donor: a 2049 pack whose 2036/2048 shorts Radarr
+                    # imported): the torrent stays for them, a retry would only fail every tick
+                    removed.append(f"{t['id']} kept (its other files are in the library)")
+                    continue
+                if err:
+                    errs.append(f"{d.get('name') or d['torrent']}: {err}")
+                else:
+                    removed.append(str(t["id"]) if t else f"{d.get('name') or d['torrent']} (already gone)")
+            if errs:
+                print(f"{j['id']}: donors not removed, retry next tick: {'; '.join(errs)}", file=sys.stderr)
             else:
-                removed.append(str(t["id"]) if t else f"{d.get('name') or d['torrent']} (already gone)")
-        if errs:
-            print(f"{j['id']}: donors not removed, retry next tick: {'; '.join(errs)}", file=sys.stderr)
-        else:
-            save(j, "done", f"repacked; donor torrents removed: {', '.join(removed)}" if removed else "retag in library, nothing to clean")
+                save(j, "done", f"repacked; donor torrents removed: {', '.join(removed)}" if removed else "retag in library, nothing to clean")
     os.makedirs(JOBS, exist_ok=True)
     stamp = os.path.join(JOBS, ".purged")
     today = time.strftime("%F")
@@ -2299,16 +2324,17 @@ def cleanup():
 
 def resume_orphans(merger):
     for j in load_jobs():
-        if j["state"] == "merging" and not merger:
-            continue  # another run holds the merge lock: its merge is live
-        if j["state"] == "merging":
-            out = j.get("out")
-            if out and os.path.exists(out) and os.stat(out).st_nlink == 1:
-                os.remove(out)  # half-written, never linked into the library
-            save(j, "ready", "previous run died mid-merge (restart?): partial output removed, merging again")
-        elif j["state"] == "verified" and j.get("base_stat") and j.get("out"):
-            st = argparse.Namespace(st_ino=j["base_stat"]["ino"], st_mtime=j["base_stat"]["mtime"])
-            swap(j, j["out"], st)  # library.swap refuses if the library file changed meanwhile
+        with guard(j["id"]):
+            if j["state"] == "merging" and not merger:
+                continue  # another run holds the merge lock: its merge is live
+            if j["state"] == "merging":
+                out = j.get("out")
+                if out and os.path.exists(out) and os.stat(out).st_nlink == 1:
+                    os.remove(out)  # half-written, never linked into the library
+                save(j, "ready", "previous run died mid-merge (restart?): partial output removed, merging again")
+            elif j["state"] == "verified" and j.get("base_stat") and j.get("out"):
+                st = argparse.Namespace(st_ino=j["base_stat"]["ino"], st_mtime=j["base_stat"]["mtime"])
+                swap(j, j["out"], st)  # library.swap refuses if the library file changed meanwhile
 
 
 TICK_BUDGET = 10 * 60  # seconds of CPU work a tick may start new units in

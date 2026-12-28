@@ -94,5 +94,15 @@ class Rerun(unittest.TestCase):
         self.rerun_after(Interrupted(), between)
 
 
+class Drive(unittest.TestCase):
+    def test_size_mismatch_says_the_sizes(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "drive.mkv"), "wb") as f:
+                f.write(b"12345")
+            with self.assertRaisesRegex(RuntimeError, "size 5 != 9"):
+                anibel.drive_raw({"id": "x", "size": 9}, d, "ep 1", mock.Mock())
+            self.assertEqual(os.listdir(d), [])
+
+
 if __name__ == "__main__":
     unittest.main()
