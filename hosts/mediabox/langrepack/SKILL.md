@@ -57,7 +57,8 @@ langrepack forget <id> "why"           # a job whose library file is gone for go
 langrepack investigating <id> --terminal tN ["what"] | --request ["what"] | --clear ["outcome"]  # card mark; --request: the web button
 langrepack ask <id> "question" [--option A]... | --answer "text" | --clear  # a question on the card (needs an investigation);
                                   # the page answers, eugene's path unit types the answer into the agent's tab
-langrepack-investigate <id> ["note"]  # start an investigation agent in a Herdr tab (space investigations), one at a time;
+langrepack-investigate <id> ["note"]  # start a sandboxed opencode agent in a Herdr tab (space investigations), up to 3 at a time;
+                                  # needs the full hc: from inside the sandbox use `langrepack investigating <id> --request` instead
                                   # requests from the page start by themselves (eugene path unit: --pending)
 langrepack override <hours>       # the room is free: allow merges outside 09:00-20:00 for N hours; 0 cancels
 langrepack search "Title" --year Y [--alt 'Русское'] [--kind base|donor]  # ranked candidates, a human picks

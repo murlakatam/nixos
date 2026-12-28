@@ -70,7 +70,8 @@ in {
   };
 
   config = {
-    environment.systemPackages = [langrepack];
+    # ffmpeg and mkvtoolnix: for agents that look into a job's files
+    environment.systemPackages = [langrepack ffmpeg pkgs.mkvtoolnix-cli];
     home-manager.users.eugene.home.file.".claude/skills/langrepack/SKILL.md".source = ./langrepack/SKILL.md;
 
     users.users.langrepack = {
