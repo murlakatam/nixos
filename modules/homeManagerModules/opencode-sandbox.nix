@@ -38,7 +38,7 @@
   '';
 
   broker = pkgs.writeShellScript "opencode-report" ''
-    PATH=${lib.makeBinPath [pkgs.coreutils pkgs.jq]}:$PATH
+    PATH=${lib.makeBinPath [pkgs.coreutils pkgs.jq pkgs.procps]}:$PATH
     HC_LS_SEND=${config.home.profileDirectory}/bin/hc
     ${builtins.readFile ./opencode-report.sh}
   '';

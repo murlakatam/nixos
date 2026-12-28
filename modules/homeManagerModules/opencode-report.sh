@@ -24,6 +24,12 @@ text=${text//$'\n'/ }
 # Only a live agent that isn't at a prompt: in a shell the text would run, and in a
 # permission dialog the Enter would answer it. Agents are listed by name because hc
 # also reports a shell tab's `agent`, as "zsh".
+# Any hc call would start a core that isn't running, with this service's
+# environment: a desktop only autostarts its core with its graphical session.
+if ! pgrep -u "$(id -u)" -f 'herdr-core serve' >/dev/null; then
+  echo "refused: no herdr-core is running on this machine, so the report was dropped"
+  exit 0
+fi
 ls=$("$HC_LS_SEND" ls --json)
 ok=$(
   jq --arg t "$target" '[(if type == "array" then . else .terminals end)[]
