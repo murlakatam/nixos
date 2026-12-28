@@ -3,25 +3,20 @@
 # agents (eugene) and langrepack read it with `baravik-index search`. Everything stored is public: titles,
 # first posts, info hashes and public tracker URLs (baravik's magnets carry no passkey; a tracker URL with a
 # query string is dropped anyway), so the DB is world-readable.
-# Slices: 1 crawl + search; 2 Haiku title normalisation; 3 Torznab feed (baravik-index-torznab) as an extra
-# Prowlarr indexer next to the Cardigann one (a fallback for when the forum search misses).
+# Slices: 1 crawl + search; 2 title normalisation by a language model (ai-ask.nix); 3 Torznab feed
+# (baravik-index-torznab) as an extra Prowlarr indexer next to the Cardigann one (a fallback for when the forum
+# search misses).
 {
-  config,
-  inputs,
   lib,
   pkgs,
   ...
 }: let
-  claude = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code;
   baravik-index =
     pkgs.writers.writePython3Bin "baravik-index" {
       libraries = [pkgs.python3Packages.beautifulsoup4];
       flakeIgnore = ["E501"];
     }
     (builtins.readFile ./baravik-index/baravik_index.py);
-  # Haiku naming runs only once the user has put a Claude Code OAuth token (`claude setup-token`) into sops.
-  # sops keeps key names in plaintext, so this reads no secret.
-  enrich = lib.hasInfix "\nbaravik-index-claude-token:" (builtins.readFile ../../secrets/mediabox.yaml);
   hardened = {
     Type = "oneshot";
     User = "baravik-index";
@@ -110,38 +105,25 @@ in {
         };
       };
     }
-    (lib.mkIf enrich {
-      sops.secrets.baravik-index-claude-token = {};
-
+    {
       # Its own unit, pulled in by the crawl (Wants: runs whether the crawl succeeded or not) and ordered after
-      # it: a Haiku failure never fails the crawl, and enrich itself exits 0 (un-named topics retry next run).
+      # it: a model failure never fails the crawl, and enrich itself exits 0 (un-named topics retry next run).
       systemd.services.baravik-index = {
         wants = ["baravik-index-enrich.service"];
         before = ["baravik-index-enrich.service"];
       };
       systemd.services.baravik-index-enrich = {
-        description = "baravik-index: name new or retitled topics with Claude Haiku";
+        description = "baravik-index: name new or retitled topics through ai-ask";
         restartIfChanged = false;
-        environment = {
-          BARAVIK_INDEX_CLAUDE = "${claude}/bin/claude";
-          HOME = "/var/cache/baravik-index"; # claude keeps its config here
-          DISABLE_AUTOUPDATER = "1";
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
-        };
         serviceConfig =
           hardened
           // {
-            # the token goes into claude's environment only, never onto a command line
-            ExecStart = pkgs.writeShellScript "baravik-index-enrich" ''
-              export CLAUDE_CODE_OAUTH_TOKEN
-              CLAUDE_CODE_OAUTH_TOKEN=$(<"$CREDENTIALS_DIRECTORY/claude-token")
-              exec ${baravik-index}/bin/baravik-index enrich
-            '';
-            LoadCredential = ["claude-token:${config.sops.secrets.baravik-index-claude-token.path}"];
-            CacheDirectory = "baravik-index";
+            ExecStart = "${baravik-index}/bin/baravik-index enrich";
+            SupplementaryGroups = ["ai-ask"];
+            RestrictAddressFamilies = ["AF_UNIX"]; # it only talks to ai-ask
             TimeoutStartSec = "3h";
           };
       };
-    })
+    }
   ];
 }

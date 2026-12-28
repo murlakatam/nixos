@@ -17,10 +17,10 @@ baravik-index show 3003 --body               # plus the first post's text (quali
 baravik-index stats                          # topics, unread, named, magnets, last full walk
 ```
 
-- Searched: the forum title as written, its Latin transliteration, and (once the Haiku step has named the
+- Searched: the forum title as written, its Latin transliteration, and (once the naming step has named the
   topic) its English / original / Russian / Belarusian titles and other known names. `show` lists the names
   under `names` (kind movie/series, year, season); `[...]` after a search hit is the English title.
-- Naming needs a Claude token in sops; without it, or when Haiku fails, the index still updates (names
+- Naming goes through the local `ai-ask` service; when that fails, the index still updates (names
   arrive on a later run). `stats` counts `named` topics.
 - Forums: 8 films, 9 Belarusfilm, 11 documentaries, 21 cartoons, 26 series, 30 theatre, 31 Belarusian subs.
 - The index is at most a day old; `lastpost` is forum time (Minsk).

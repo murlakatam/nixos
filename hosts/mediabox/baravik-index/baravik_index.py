@@ -1,7 +1,7 @@
 """baravik-index: a local catalogue of baravik.org release topics, because the forum's own search misses words.
 
 Slice 1: crawl the media forums' listings and topic pages into SQLite + FTS5; search it from the CLI.
-Slice 2: enrich: Claude Haiku normalises each new or retitled topic (English / original / Russian /
+Slice 2: enrich: a language model normalises each new or retitled topic (English / original / Russian /
 Belarusian titles, kind, year, season); the names are searchable too.
 Slice 3: serve: a Torznab feed on 127.0.0.1 for Prowlarr, next to the Cardigann "Baravik" indexer (a fallback
 for when the forum search misses). One item per topic, its newest magnet; titles end in " Baravik".
@@ -19,8 +19,8 @@ import http.server
 import json
 import os
 import re
+import socket
 import sqlite3
-import subprocess
 import sys
 import time
 import urllib.error
@@ -43,8 +43,8 @@ FORUMS = {  # the media forums, as in prowlarr-definitions/baravik.yml
     30: "Тэатр",
     31: "Беларускія субтытры",
 }
-CLAUDE = os.environ.get("BARAVIK_INDEX_CLAUDE", "claude")
-BATCH = 25  # topics per Haiku call
+AI_SOCKET = "/run/ai-ask.sock"  # ai-ask.nix holds the provider, model and credential
+BATCH = 25  # topics per model call
 MAX_CALLS = 100  # per enrich run: a cap on cost (~$0.01 per call), the backfill fits in one run
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 TRANSLIT = {
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS magnets (
   PRIMARY KEY (topic, post)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS titles (  -- Haiku's reading of a topic title (slice 2)
+CREATE TABLE IF NOT EXISTS titles (  -- the model's reading of a topic title (slice 2)
   topic INTEGER PRIMARY KEY,
   title_src TEXT NOT NULL,         -- the forum title it was made from; a retitled topic is redone
   kind TEXT,                       -- movie | series | other
@@ -238,7 +238,7 @@ def connect(readonly=False):
 
 
 def fts_put(db, tid):
-    """(Re)index one topic: the forum title, its transliteration and Haiku's names."""
+    """(Re)index one topic: the forum title, its transliteration and the model's names."""
     title = db.execute("SELECT title FROM topics WHERE id = ?", (tid,)).fetchone()[0]
     names = []
     row = db.execute("SELECT %s, alt FROM titles WHERE topic = ?" % ", ".join(NAME_COLS), (tid,)).fetchone()
@@ -334,26 +334,60 @@ def cmd_crawl(a):
     log(f"crawl: done, {len(todo)} topics read ({nmag} magnets), {site.count} requests")
 
 
-def haiku(batch):
-    """One Haiku call for up to BATCH topics -> {topic: item}. No tools, no settings, no session kept."""
+def ask(prompt):
+    """One ai-ask request -> the model's JSON (untrusted)."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(700)  # ai-ask gives up after 660
+        s.connect(AI_SOCKET)
+        s.sendall(json.dumps({"prompt": prompt, "schema": ENRICH_SCHEMA}).encode())
+        s.shutdown(socket.SHUT_WR)
+        with s.makefile("rb") as f:
+            raw = f.read()
+    try:
+        out = json.loads(raw)
+    except ValueError:
+        raise RuntimeError(f"ai-ask: no JSON in the reply ({len(raw)} bytes)") from None
+    if "error" in out:
+        raise RuntimeError(f"ai-ask: {out['error']}")
+    return out["json"]
+
+
+def valid(v, schema):
+    """Does v match the schema? Only the JSON Schema words ENRICH_SCHEMA uses."""
+    types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+    name = {dict: "object", list: "array", str: "string", int: "integer", type(None): "null"}.get(type(v))
+    if name not in types or v not in schema.get("enum", [v]):
+        return False
+    if name == "object":
+        return all(k in v for k in schema["required"]) and all(valid(v[k], p) for k, p in schema["properties"].items() if k in v)
+    return name != "array" or all(valid(x, schema["items"]) for x in v)
+
+
+def clean(it):
+    """The names end up in a terminal, SQLite and the Torznab XML: no control characters or surrogates, sane sizes."""
+    def text(s):
+        return " ".join("".join(c if c.isprintable() else " " for c in s).split())[:300]
+    return {
+        **it, **{k: text(it[k]) for k in NAME_COLS}, "alt": [text(s) for s in it["alt"][:20]],
+        "year": it["year"] if 1800 <= (it["year"] or 0) <= 2200 else None,
+        "season": it["season"] if 0 <= (it["season"] or 0) <= 999 else None,
+    }
+
+
+def name_topics(batch):
+    """One model call for up to BATCH topics -> {topic: item}. The titles are forum text, so the reply is
+    untrusted: an item that breaks the schema is dropped (its topic retries next run)."""
     lines = []
     for tid, title, body in batch:
         excerpt = re.sub(r"\s+", " ", body or "")[:400]
         lines.append(json.dumps({"topic": tid, "title": title, "first_post": excerpt}, ensure_ascii=False))
-    cmd = [
-        CLAUDE, "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-        "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(ENRICH_SCHEMA),
-    ]
-    r = subprocess.run(cmd, input=ENRICH_PROMPT + "\n".join(lines), capture_output=True, text=True, timeout=600)
-    try:
-        out = json.loads(r.stdout)
-    except ValueError:
-        raise RuntimeError(f"claude exit {r.returncode}, no JSON on stdout ({len(r.stderr)} bytes on stderr)") from None
-    if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
-        raise RuntimeError(f"claude: {out.get('subtype')} / {out.get('api_error_status')}")
+    reply = ask(ENRICH_PROMPT + "\n".join(lines))
+    items = reply.get("items") if isinstance(reply, dict) else None
+    if not isinstance(items, list):
+        raise RuntimeError("the reply has no list of items")
     want = {tid for tid, _, _ in batch}
-    items = {i["topic"]: i for i in out["structured_output"].get("items", []) if i.get("topic") in want}
-    return items, out.get("total_cost_usd") or 0.0
+    item_schema = ENRICH_SCHEMA["properties"]["items"]["items"]
+    return {i["topic"]: clean(i) for i in items if valid(i, item_schema) and i["topic"] in want}
 
 
 def cmd_enrich(a):
@@ -364,19 +398,18 @@ def cmd_enrich(a):
         "ORDER BY t.id DESC LIMIT ?",
         (a.max_calls * BATCH,),
     ).fetchall()
-    log(f"enrich: {len(todo)} topics to read ({(len(todo) + BATCH - 1) // BATCH} Haiku calls)")
-    done = cost = failed = 0
+    log(f"enrich: {len(todo)} topics to read ({(len(todo) + BATCH - 1) // BATCH} model calls)")
+    done = failed = 0
     for i in range(0, len(todo), BATCH):
         batch = todo[i:i + BATCH]
         try:
-            items, c = haiku(batch)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            items = name_topics(batch)
+        except (RuntimeError, OSError) as e:
             failed += 1
             log(f"  batch {i // BATCH + 1}: {e}")
             if failed >= 3:
                 break
             continue
-        cost += c
         stamp = now()
         for tid, title, _ in batch:
             it = items.get(tid)
@@ -393,7 +426,7 @@ def cmd_enrich(a):
             done += 1
         db.commit()
     # never a failed unit: the index is stored either way; un-named topics are retried next run
-    log(f"enrich: done, {done} topics named, {failed} calls failed, ${cost:.3f}")
+    log(f"enrich: done, {done} topics named, {failed} calls failed")
 
 
 def fts_query(q):
@@ -649,8 +682,8 @@ def main():
     c.add_argument("--full", action="store_true", help="walk every listing page (automatic every 7 days)")
     c.add_argument("--forum", type=int, action="append", choices=sorted(FORUMS), help="only this forum (repeatable)")
     c.add_argument("--delay", type=float, default=DELAY, help=f"seconds between requests (default {DELAY:g})")
-    e = sub.add_parser("enrich", help="Haiku names new or retitled topics (the daily timer runs this after crawl)")
-    e.add_argument("--max-calls", type=int, default=MAX_CALLS, help=f"cap on Haiku calls of {BATCH} topics (default {MAX_CALLS})")
+    e = sub.add_parser("enrich", help="a language model names new or retitled topics (the daily timer runs this after crawl)")
+    e.add_argument("--max-calls", type=int, default=MAX_CALLS, help=f"cap on model calls of {BATCH} topics (default {MAX_CALLS})")
     s = sub.add_parser("search", help="search topic titles (any word order, prefixes, Cyrillic or Latin)")
     s.add_argument("query")
     s.add_argument("--limit", type=int, default=20)
