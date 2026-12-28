@@ -22,7 +22,7 @@ or `systemctl start mediabox-deploy@...` (polkit refuses that for you anyway).
    # requested <sha>; waiting for approval in Telegram (15 min)
    # watching <sha7>: each state change arrives in this terminal (<HC_TERMINAL_ID>) as [deploy] ...
    ```
-   Without --summary the user sees the commit subjects instead. Tell your orchestrator a request is
+   The user also sees the commit subjects. Tell your orchestrator a request is
    waiting.
 4. Wait for the outcome. Inside hc ($HC_TERMINAL_ID, or $OPENCODE_REPORT_FROM in opencode) a detached watcher pastes each change into
    your terminal, so you don't poll:

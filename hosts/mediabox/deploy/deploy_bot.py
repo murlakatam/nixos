@@ -6,8 +6,8 @@ request [--summary TEXT] (agents) ask for a deploy of origin/main's current head
 status [SHA]             (agents) the pending request and the last result, or one sha's state
 watch SHA TERMINAL       (started by request) tell an hc terminal about SHA's state changes
 
-One request at a time. The approval message shows the commit, the agent's summary (or the commit
-subjects), a compare link and one-shot Approve/Deny buttons that only the allow-listed Telegram user
+One request at a time. The approval message shows the commit, the agent's summary, the commit
+subjects, a compare link and one-shot Approve/Deny buttons that only the allow-listed Telegram user
 can press and that expire. Approve starts mediabox-deploy@<sha>.service (polkit allows exactly that
 unit name for this user); root re-checks that <sha> is still origin/main's head.
 Per-sha states: requested, building, deployed, failed, denied, expired, superseded (the last five
@@ -82,7 +82,7 @@ def request_message(sha, subject, run, commits, summary):
     out = [f"🛎 <b>Deploy request</b> <code>{sha[:7]}</code>", esc(subject)]
     if summary:
         out += ["", f"<b>Agent:</b> {esc(summary)}"]
-    elif commits and len(commits) > 1:
+    if commits and len(commits) > 1:  # always: a summary must not hide what else is in the deploy
         out += [""] + [f"• {esc(c)}" for c in commits[:MAX_SUBJECTS]]
         if len(commits) > MAX_SUBJECTS:
             out.append(f"• … {len(commits) - MAX_SUBJECTS} more")

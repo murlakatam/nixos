@@ -46,9 +46,11 @@
   };
 
   systemd.tmpfiles.rules = [
-    "d /srv/media/Transmission 2775 transmission transmission -"
+    # root + sticky here and sticky on repack/: a service that may add entries can't rename or replace someone
+    # else's, such as langrepack's jobs/ (see langrepack.nix).
+    "d /srv/media/Transmission 3775 root transmission -"
     # langrepack output (eugene writes, Radarr hardlinks it in via arr-tools; same fs as the library).
     # Files must be group-writable (umask 002): protected_hardlinks needs it for radarr to link them.
-    "d /srv/media/Transmission/repack 2775 eugene media -"
+    "d /srv/media/Transmission/repack 3775 eugene media -"
   ];
 }

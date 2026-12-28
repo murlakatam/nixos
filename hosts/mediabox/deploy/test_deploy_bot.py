@@ -33,10 +33,10 @@ class Messages(unittest.TestCase):
         self.assertIn("<b>Agent:</b> adds &lt;b&gt;bold&lt;/b&gt; thing", m)
         self.assertIn("2 commits since running <code>bbbbbbb</code>", m)
         self.assertIn(f'{b.GITHUB}compare/{P[:12]}...{A[:12]}', m)
-        self.assertNotIn("fix: z", m)  # summary replaces the subject list
+        self.assertIn("• fix: z", m)  # a summary never hides the other commits
         self.assertNotIn("+", m.replace("+11", ""))  # no diffstat
 
-    def test_request_falls_back_to_subjects(self):
+    def test_request_without_summary(self):
         commits = [f"c{i}" for i in range(12)]
         m = b.request_message(A, "c0", P, commits, "")
         self.assertIn("• c1", m)

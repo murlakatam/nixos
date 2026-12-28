@@ -79,8 +79,16 @@ in {
       description = "langrepack worker";
     };
 
-    # repack/{jobs,logs,out} are made by the tool itself (eugene created them 775 by hand). No tmpfiles rule:
-    # tmpfiles refuses paths under Transmission/ (owner transmission) -> repack/ (owner eugene) as an unsafe transition.
+    # repack/{logs,out} are made by the tool itself (eugene created them 775 by hand).
+    # jobs/ is not for group media: text in a job file reaches agents that run as eugene (investigate.sh), so only
+    # eugene (owner) and the two langrepack users write there. Files get group users (setgid), which is eugene's.
+    # ACLs, not a new group: they also hold for a tick that is running during the deploy.
+    systemd.tmpfiles.rules =
+      lib.concatMap (d: [
+        "d ${d} 2775 eugene users -"
+        "a+ ${d} - - - - u:langrepack:rwx,u:langrepack-web:rwx"
+      ]) ["${repack}/jobs" "${repack}/jobs/donors" "${repack}/jobs/bases" "${repack}/jobs/retired"]
+      ++ ["Z ${repack}/jobs - - users -"];
 
     systemd.services.langrepack = {
       description = "langrepack tick: fetch donor audio, merge in the window, swap via arr-tools";

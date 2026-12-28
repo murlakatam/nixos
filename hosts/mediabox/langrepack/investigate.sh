@@ -58,7 +58,11 @@ if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the web page's re
   # first, answers given on the page (langrepack ask --answer) go to the asking agent's tab, then the question closes
   # join, not @tsv: @tsv doubles backslashes; the CLI already made the answer one line without tabs
   while IFS=$'\t' read -r aid term answer; do
-    if hc send "$term" "user answer via langrepack-web (job $aid): $answer" >/dev/null; then
+    # only to an investigation's tab with its agent still running: in the shell left after claude the text would run
+    if ! hc get "$term" --json 2>/dev/null | jq -e --arg sp "$space" '.state == "live" and .labels["herdr.space"] == $sp
+      and .foreground.argv[0] == "claude"' >/dev/null; then
+      echo "warning: $term is not a running investigation: the answer on $aid was not passed" >&2
+    elif hc send "$term" "user answer via langrepack-web (job $aid): $answer" >/dev/null; then
       mark ask "$aid" --clear "answer passed to $term" >/dev/null || echo "warning: could not close the question on $aid" >&2
     else
       echo "warning: could not pass the answer on $aid to $term" >&2

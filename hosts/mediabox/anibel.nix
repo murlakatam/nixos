@@ -14,8 +14,7 @@
     [''"ANIBEL_FFMPEG", "${ffmpeg}/bin/ffmpeg"'' ''"ANIBEL_FFPROBE", "${ffmpeg}/bin/ffprobe"'']
     (builtins.readFile ./anibel/anibel.py);
   anibel = pkgs.writers.writePython3Bin "anibel" {flakeIgnore = ["E501"];} src;
-  # Made by `anibel fetch` (as eugene, owner of repack/) on first use, 2775 group media. No tmpfiles rule:
-  # tmpfiles refuses paths under Transmission/ -> repack/ (owner eugene) as an unsafe transition (see langrepack.nix).
+  # Made by `anibel fetch` (as eugene, owner of repack/) on first use, 2775 group media.
   staging = "/srv/media/Transmission/repack/anibel";
 in {
   environment.systemPackages = [anibel];
