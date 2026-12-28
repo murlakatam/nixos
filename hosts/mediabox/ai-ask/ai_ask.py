@@ -20,7 +20,7 @@ def ask(system, prompt, schema):
         env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": f.read().strip()}
     cmd = [
         os.environ["AI_ASK_CLAUDE"], "-p", "--model", os.environ["AI_ASK_MODEL"], "--tools", "", "--strict-mcp-config",
-        "--setting-sources", "", "--no-session-persistence", "--output-format", "json",
+        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json",
     ]
     if schema:
         cmd += ["--json-schema", json.dumps(schema)]

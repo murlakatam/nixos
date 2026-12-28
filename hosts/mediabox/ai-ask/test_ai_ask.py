@@ -51,6 +51,7 @@ class AiAsk(unittest.TestCase):
         args, prompt, system, token = self.seen()
         self.assertEqual((prompt, system, token), ("SECRET-P", "SECRET-Sй", "SECRET-TOKEN"))
         self.assertEqual((args[args.index("--model") + 1], args[args.index("--tools") + 1]), ("some-model", ""))
+        self.assertIn("--disable-slash-commands", args)
         self.assertNotIn("SECRET", " ".join(args))
         self.assertNotIn("--json-schema", args)
 

@@ -48,6 +48,7 @@ in {
         AI_ASK_CLAUDE = "${claude}/bin/claude";
         AI_ASK_MODEL = config.services.ai-ask.model;
         HOME = "/tmp"; # claude keeps its config here; private, gone after the request
+        CLAUDE_CODE_DISABLE_ATTACHMENTS = "1"; # else an @path in a prompt puts that file into it, even without tools
         DISABLE_AUTOUPDATER = "1";
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
       };
