@@ -1282,7 +1282,7 @@ def retag(p, out):
 
 def remux_loss(p, q):
     """What a plain remux (probe q) lost of its source (probe p), or None. mkvmerge only warns about a damaged source."""
-    if abs((p["duration"] or 0) - (q["duration"] or 0)) > 1:
+    if (p["duration"] or 0) - (q["duration"] or 0) > 1:  # longer is fine: nothing was lost
         return f"lasts {q['duration'] or 0:.1f} s, the library file {p['duration'] or 0:.1f} s"
     for t in ("video", "audio", "subtitle"):
         a, b = (sum(s["type"] == t for s in x["streams"]) for x in (p, q))

@@ -56,8 +56,13 @@ class GetBytes(unittest.TestCase):
         self.assertFalse(os.path.exists(self.dest))
 
 
-class FailedCheck(unittest.TestCase):
-    def test_bad_output_is_not_already_there_on_a_rerun(self):
+class Interrupted(BaseException):
+    """The worker is killed: no except clause runs."""
+
+
+class Rerun(unittest.TestCase):
+    def rerun_after(self, first, check_between):
+        """Run a request whose check ends in `first`, then again with a good check: the file must be checked again."""
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "x")
             req = {"slug": "x", "episodes": "1", "out": out, "audioOnly": False}
@@ -67,13 +72,26 @@ class FailedCheck(unittest.TestCase):
             def fetch(src, work, dest, *a):
                 open(os.path.join(work, "part"), "w").close()
                 open(dest, "w").close()
-            check = mock.Mock(side_effect=[RuntimeError("cut short"), 1400.0])
+            check = mock.Mock(side_effect=[first, 1400.0])
             with mock.patch.multiple(anibel, STAGING=d, WORK=os.path.join(d, ".work"), show=lambda *a: meta, free_ok=mock.DEFAULT,
                                      out_dir=lambda *a: out, fetch_hls=fetch, check_output=check):
-                self.assertEqual(anibel.run_request(req, mock.Mock()), ([], [1]))
-                self.assertEqual((os.listdir(out), os.listdir(os.path.join(d, ".work"))), ([], []))
+                check_between(lambda: anibel.run_request(req, mock.Mock()), lambda: (len(os.listdir(out)), len(os.listdir(os.path.join(d, ".work")))))
                 files, failed = anibel.run_request(req, mock.Mock())
+                self.assertEqual(os.listdir(os.path.join(d, ".work")), [])
+                anibel.run_request(req, mock.Mock())  # checked now: "already there"
             self.assertEqual((len(files), failed, check.call_count), (1, [], 2))
+
+    def test_failed_check(self):
+        def between(run, left):
+            self.assertEqual(run(), ([], [1]))
+            self.assertEqual(left(), (0, 0))
+        self.rerun_after(RuntimeError("cut short"), between)
+
+    def test_killed_before_the_check_ended(self):
+        def between(run, left):
+            self.assertRaises(Interrupted, run)
+            self.assertEqual(left(), (1, 1))
+        self.rerun_after(Interrupted(), between)
 
 
 if __name__ == "__main__":

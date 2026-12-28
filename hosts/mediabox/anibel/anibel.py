@@ -736,7 +736,8 @@ def run_request(req, status):
         n = e["episode"]
         label = f"[{i}/{len(eps)}] ep {n}" if meta["kind"] == "series" else meta["slug"]
         dest = os.path.join(out, episode_name(meta, n) + (".bel-subs" if subs_only else "") + ext)
-        if os.path.exists(dest):
+        work = os.path.join(WORK, f"{slug}-{n}-{'s' if subs_only else 'a' if req['audioOnly'] else 'f'}")
+        if os.path.exists(dest) and not os.path.exists(work):  # work goes last: still there = dest was never checked
             status.line(f"{label}: already there: {os.path.basename(dest)}")
             files.append(dest)
             continue
@@ -744,7 +745,6 @@ def run_request(req, status):
             src = next((s for s in e["sources"] if s["type"] == "sub"), None) or next(s for s in e["sources"] if s.get("subtitles"))
         else:
             src = next(s for s in e["sources"] if s["type"] == "dub")
-        work = os.path.join(WORK, f"{slug}-{n}-{'s' if subs_only else 'a' if req['audioOnly'] else 'f'}")
         try:
             free_ok()
             os.makedirs(work, exist_ok=True)

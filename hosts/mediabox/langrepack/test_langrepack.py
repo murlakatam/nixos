@@ -34,7 +34,8 @@ class Retag(unittest.TestCase):
                 return None if m["swap"].called else j["state"]
 
     def test_good_output_is_swapped(self):
-        self.assertIsNone(self.run_retag(media(5400.4)))
+        for new in (media(5399.6), media(5410.0)):
+            self.assertIsNone(self.run_retag(new))
 
     def test_lossy_output_is_not_swapped(self):
         for new in (media(5000.0), media(None), media(audio=("bel",)), media(subs=0)):
