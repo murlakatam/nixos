@@ -77,10 +77,29 @@
     (perms.denyPaths ++ ["~/.local/share/opencode/*auth.json"])
     ++ rawDenies
     ++ map (r: "shell:*${r}*") shellRoots;
+
+  # herdr is the only tab manager. Merged into cli.json rather than linked from the
+  # store, because opencode rewrites that file itself (theme, plugins, settings).
+  tabsOff = pkgs.writeShellScript "opencode-tabs-off" ''
+    f=$1
+    mkdir -p "''${f%/*}"
+    [ -s "$f" ] || echo '{"$schema":"https://opencode.ai/v2/cli.json"}' >"$f"
+    tmp=$(mktemp "$f.XXXXXX")
+    if ${pkgs.jq}/bin/jq '.tabs.mode = "off"' "$f" >"$tmp"; then
+      mv "$tmp" "$f"
+    else
+      rm "$tmp"
+      echo "warning: $f is not plain JSON; set tabs.mode = \"off\" in it by hand" >&2
+    fi
+  '';
 in {
   imports = [./opencode-sandbox.nix];
 
   home.packages = [(config.dotfiles.opencode-sandbox.wrap opencode)];
+
+  home.activation.opencodeTabsOff = lib.hm.dag.entryAfter ["writeBoundary"] ''
+    run ${tabsOff} "${config.xdg.configHome}/opencode/cli.json"
+  '';
 
   # Takes the place of the ~/.claude/CLAUDE.md fallback; projects still fall back to CLAUDE.md.
   xdg.configFile."opencode/AGENTS.md" = lib.mkIf (config.dotfiles.claude-code.enable && config.dotfiles.claude-code.memory.enable) {text = memory;};
