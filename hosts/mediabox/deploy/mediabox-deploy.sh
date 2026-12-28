@@ -26,6 +26,11 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 77
 fi
 
+# switch-to-configuration exits 4 for any failed unit: a langrepack run that crashed must not block every deploy.
+reset_langrepack() {
+  systemctl reset-failed langrepack.service langrepack-recheck.service || true
+}
+
 # Return to the system that was running before, and to the old boot default if the final switch had begun to change it.
 rollback() {
   local prev old
@@ -37,6 +42,7 @@ rollback() {
       note "could not restore the boot default $old"
   fi
   note "rollback: activating $prev ($1)"
+  reset_langrepack
   "$prev/bin/switch-to-configuration" test || note "rollback: switch-to-configuration test failed"
   rm -f "$pending" "$boot_default"
 }
@@ -84,8 +90,7 @@ fi
 rm -f "$boot_default"
 echo "$prev" >"$pending"
 note "test-activate $want: $out (previous $prev)"
-# switch-to-configuration exits 4 for any failed unit: a langrepack tick that crashed must not block every deploy.
-systemctl reset-failed langrepack.service || true
+reset_langrepack
 if ! "$out/bin/switch-to-configuration" test; then
   rollback "switch-to-configuration test failed"
   exit 1
@@ -122,6 +127,7 @@ done
 
 readlink -f "$profile" >"$boot_default"
 nix-env -p "$profile" --set "$out"
+reset_langrepack
 "$out/bin/switch-to-configuration" switch
 rm -f "$pending" "$boot_default"
 note "ok $want: switched to $out"

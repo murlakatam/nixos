@@ -55,7 +55,7 @@ run() {
     "$shell" "$t/deploy" "$arg" >"$t/out" 2>&1 || rc=$?
   cur=$(basename "$(cat "$t/current")")
   profile=$(basename "$(cat "$t/profile")")
-  calls=$({ grep -v '^ping\|^curl' "$t/calls" || true; } | sed 's/^nix-env .*/nix-env/' | paste -sd';')
+  calls=$({ grep -v '^ping\|^curl' "$t/calls" || true; } | sed 's/^nix-env .*/nix-env/; s/^reset-failed langrepack.service langrepack-recheck.service$/reset/' | paste -sd';')
   if [ "$rc" = "$want_rc" ] && [ "$cur" = "$want_cur" ] && [ "$calls" = "$want_calls" ] && [ "$(cat "$t/state/rollback-to" 2>/dev/null)" = "${PENDING:-}" ] &&
     [ "$profile" = "${WANT_PROFILE:-$want_cur}" ] && [ "$(basename "$(cat "$t/state/boot-default" 2>/dev/null)")" = "${SAVED:-}" ]; then
     echo "PASS $name"
@@ -68,20 +68,20 @@ run() {
 
 run "bad argument refused" 64 prev "" 'x;rm'
 run "sha that is not origin/main's head refused" 65 prev "" 0000000000000000000000000000000000000000
-run "happy path: test, health, profile, switch" 0 new "reset-failed langrepack.service;new test;nix-env;new switch" "$sha"
+run "happy path: test, health, profile, switch" 0 new "reset;new test;nix-env;reset;new switch" "$sha"
 CURRENT=new PROFILE=new run "already running: no activation" 0 new "" main
-run "sshd unreachable -> rollback" 1 prev "reset-failed langrepack.service;new test;prev test" main LAN_ADDR=192.0.2.1
-run "tailscale offline -> rollback" 1 prev "reset-failed langrepack.service;new test;prev test" main TS_ONLINE=false
-run "test activation fails -> rollback" 1 prev "reset-failed langrepack.service;new test;prev test" main NEW_STC_RC=1
+run "sshd unreachable -> rollback" 1 prev "reset;new test;reset;prev test" main LAN_ADDR=192.0.2.1
+run "tailscale offline -> rollback" 1 prev "reset;new test;reset;prev test" main TS_ONLINE=false
+run "test activation fails -> rollback" 1 prev "reset;new test;reset;prev test" main NEW_STC_RC=1
 
 # ExecStopPost after a crash between test and switch.
 echo "$t/prev" >"$t/state/rollback-to"
-CURRENT=new run "ExecStopPost --rollback re-activates previous" 0 prev "prev test" --rollback
-PROFILE=other WANT_PROFILE=other run "health check fails, other boot default: left alone" 1 prev "reset-failed langrepack.service;new test;prev test" main TS_ONLINE=false
-PENDING="$t/prev" PROFILE=other WANT_PROFILE=new SAVED=other run "final switch fails: left to ExecStopPost" 4 new "reset-failed langrepack.service;new test;nix-env;new switch" main NEW_FAILS=switch
-CURRENT=new PROFILE=new WANT_PROFILE=other run "ExecStopPost --rollback restores that boot default" 0 prev "nix-env;other boot;prev test" --rollback
+CURRENT=new run "ExecStopPost --rollback re-activates previous" 0 prev "reset;prev test" --rollback
+PROFILE=other WANT_PROFILE=other run "health check fails, other boot default: left alone" 1 prev "reset;new test;reset;prev test" main TS_ONLINE=false
+PENDING="$t/prev" PROFILE=other WANT_PROFILE=new SAVED=other run "final switch fails: left to ExecStopPost" 4 new "reset;new test;nix-env;reset;new switch" main NEW_FAILS=switch
+CURRENT=new PROFILE=new WANT_PROFILE=other run "ExecStopPost --rollback restores that boot default" 0 prev "nix-env;other boot;reset;prev test" --rollback
 echo "$t/other" >"$t/state/boot-default" # left by a crash
-PROFILE=prev WANT_PROFILE=prev run "a new deploy forgets an old saved boot default" 1 prev "reset-failed langrepack.service;new test;prev test" main TS_ONLINE=false
+PROFILE=prev WANT_PROFILE=prev run "a new deploy forgets an old saved boot default" 1 prev "reset;new test;reset;prev test" main TS_ONLINE=false
 run "ExecStopPost --rollback with nothing pending is a no-op" 0 prev "" --rollback
 
 exec 9>"$t/state/lock"
@@ -90,7 +90,7 @@ echo "$t/prev" >"$t/state/rollback-to"
 CURRENT=new PROFILE=new PENDING="$t/prev" run "ExecStopPost --rollback leaves a running deploy alone" 0 new "" --rollback
 rm "$t/state/rollback-to"
 (command sleep 3; flock -u 9) &
-run "concurrent deploy waits for the lock" 0 new "reset-failed langrepack.service;new test;nix-env;new switch" main
+run "concurrent deploy waits for the lock" 0 new "reset;new test;nix-env;reset;new switch" main
 exec 9>&-
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
