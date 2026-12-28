@@ -67,6 +67,48 @@ class Queue(unittest.TestCase):
         with open(lr.job_path(jid)) as f:
             return json.load(f)
 
+    def test_a_job_file_must_be_named_after_its_id(self):
+        self.add("good", "ready")
+        for name, text in (("other", '{"id": "good"}'), ("--clear", '{"id": "--clear"}'), ("..", '{"id": ".."}'), ("", '{"id": ""}'),
+                           ("a\nb", '{"id": "a\\nb"}'), ("list", "[]"), ("cut", "{")):
+            with open(lr.job_path(name), "w") as f:
+                f.write(text)
+        os.mkdir(os.path.join(lr.JOBS, "donors"))
+        with open(lr.job_path("donors/X.S01"), "w") as f:
+            f.write('{"id": "../../x"}')
+        with mock.patch.object(lr.sys, "stderr"):
+            self.assertEqual([j["id"] for j in lr.load_jobs()], ["good"])
+            self.assertEqual(lr.load_jobs(["--clear"]) + lr.load_season_donors(), [])
+
+    def test_save_does_not_follow_symlinks(self):
+        """A sandboxed agent owns jobs/ and out/ too: planted symlinks must not lead a save into eugene's home."""
+        self.add("film", "review", candidates=[1])
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(os.path.join(home, "samples"))
+            rc = os.path.join(home, "rc")
+            open(rc, "w").close()
+            os.symlink(rc, lr.job_path("film") + ".tmp")
+            self.add("film", "review", candidates=[1])
+            self.assertEqual(os.path.getsize(rc), 0)
+            os.mkdir(lr.OUT_DIR)
+            os.symlink(home, os.path.join(lr.OUT_DIR, "film"))
+            self.assertRaises(ValueError, self.add, "film", "ready", candidates=[1])
+            self.assertRaises(ValueError, lr.out_folder, "film")
+            os.symlink(rc, os.path.join(lr.JOBS, ".lock"))
+            self.assertRaises(OSError, lr.lock_fd, ".lock")
+            os.symlink(home, os.path.join(lr.JOBS, "link"))
+            with mock.patch.object(lr, "JOBS", os.path.join(lr.JOBS, "link")):
+                self.assertRaises(ValueError, self.add, "settings", "ready")
+            self.assertEqual(sorted(os.listdir(home)), ["rc", "samples"])
+
+    def test_an_output_outside_its_folder_is_left_alone(self):
+        with tempfile.NamedTemporaryFile() as f:
+            for state in ("merging", "verified"):
+                self.add("film", state, out=f.name, base_stat={"ino": 1, "mtime": 1})
+                lr.resume_orphans(True)
+                self.assertTrue(os.path.exists(f.name))
+                self.assertEqual((self.job("film")["state"], self.calls), ("review", []))
+
     def drop_season(self):
         with mock.patch("builtins.print"):
             return lr.cmd_drop_season(argparse.Namespace(key="X.S01", why="wrong show"))

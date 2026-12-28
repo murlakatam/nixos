@@ -68,7 +68,7 @@ def start_job(base):
     global _log
     stem = re.sub(r"[^\w.-]+", "_", os.path.splitext(os.path.basename(base))[0])[:80]
     d = os.path.join(LOG_DIR, f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}")
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(d)  # must be new: one that exists could be a planted symlink
     _log = open(os.path.join(d, "job.log"), "a", encoding="utf-8")
     log(f"langrepack {os.path.realpath(sys.argv[0])}")
     log(f"argv {json.dumps(sys.argv[1:], ensure_ascii=False)}")
@@ -779,33 +779,80 @@ def job_path(jid):
     return os.path.join(JOBS, jid + ".json")
 
 
+# Sandboxed agents run as eugene too: they can write any job file, and rename or symlink anything under repack/. Eugene's
+# own runs are outside that sandbox, so they must not be led by a job's fields or a symlink to write in eugene's home.
+@contextlib.contextmanager
+def pinned(d):
+    """A path to the folder d that stays that folder whatever is renamed meanwhile; refused if a symlink led there."""
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        p = f"/proc/self/fd/{fd}"
+        if os.readlink(p) != os.path.abspath(d):
+            raise ValueError(f"{d}: a symlink is in the way")
+        yield p
+    finally:
+        os.close(fd)
+
+
+def write_file(path, text):
+    """Write path whole or not at all, never through a symlink."""
+    with pinned(os.path.dirname(path)) as d:
+        fd, tmp = tempfile.mkstemp(dir=d, suffix=".tmp")
+        try:
+            with open(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(tmp, 0o664)
+            os.replace(tmp, os.path.join(d, os.path.basename(path)))
+        except BaseException:
+            os.unlink(tmp)
+            raise
+
+
+def out_folder(jid):
+    """out/<id>, made if needed, without symlinks in it: tools write there by name."""
+    d = os.path.join(OUT_DIR, jid)
+    os.makedirs(d, exist_ok=True)
+    with pinned(d) as p:
+        for e in os.scandir(p):
+            if e.is_symlink():
+                os.unlink(e.path)
+    return d
+
+
+def read_job(jid):
+    """The job in the file for jid, or None (said on stderr) unless it is a job of that id: ids become paths and arguments."""
+    with open(job_path(jid), encoding="utf-8") as f:
+        try:
+            j = json.load(f)
+        except ValueError:
+            j = None
+    name = jid.split("/")[-1]
+    if isinstance(j, dict) and j.get("id") == jid and name and name[0] not in "-." and jid.isprintable():
+        return j
+    print(f"skipped {ascii(jid + '.json')}: not a job file of that id", file=sys.stderr)
+    return None
+
+
 def save(j, state=None, note=""):
     if state:
         j["state"] = state
     if j["state"] != "review" and j.pop("candidates", None) is not None:
-        shutil.rmtree(os.path.join(OUT_DIR, j["id"], "samples"), ignore_errors=True)  # choose, requeue, drop
+        if os.path.isdir(os.path.join(OUT_DIR, j["id"])):
+            with pinned(os.path.join(OUT_DIR, j["id"])) as d:
+                shutil.rmtree(os.path.join(d, "samples"), ignore_errors=True)  # choose, requeue, drop
     j["updated"] = int(time.time())
     j.setdefault("history", []).append({"t": j["updated"], "state": j["state"], "note": note})
     os.makedirs(os.path.dirname(job_path(j["id"])), exist_ok=True)  # season donors live in jobs/donors/
-    tmp = job_path(j["id"]) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(j, f, ensure_ascii=False, indent=2)
-    os.chmod(tmp, 0o664)
-    os.replace(tmp, job_path(j["id"]))
+    write_file(job_path(j["id"]), json.dumps(j, ensure_ascii=False, indent=2))
 
 
 def load_jobs(ids=None):
     if not os.path.isdir(JOBS):
         return []
     names = sorted(n[:-5] for n in os.listdir(JOBS) if n.endswith(".json"))
-    out = []
     # a season donor by id (alt, requeue): donors/<key> or bases/<key>
     names += [i for i in ids or [] if re.fullmatch(r"(donors|bases)/[^/]+", i) and os.path.exists(job_path(i))]
-    for n in names:
-        if not ids or n in ids:
-            with open(job_path(n), encoding="utf-8") as f:
-                out.append(json.load(f))
-    return out
+    return [j for n in names if not ids or n in ids for j in [read_job(n)] if j]
 
 
 CRASHED = []  # ids of this run's jobs that crashed
@@ -1168,12 +1215,7 @@ def load_season_donors(sub="donors"):
     d = os.path.join(JOBS, sub)
     if not os.path.isdir(d):
         return []
-    out = []
-    for n in sorted(os.listdir(d)):
-        if n.endswith(".json"):
-            with open(os.path.join(d, n), encoding="utf-8") as f:
-                out.append(json.load(f))
-    return out
+    return [j for n in sorted(os.listdir(d)) if n.endswith(".json") for j in [read_job(f"{sub}/{n[:-5]}")] if j]
 
 
 def in_flight():
@@ -1270,7 +1312,8 @@ QUEUE_LOCK = None  # fd of jobs/.lock while this run holds it (main); merge_unlo
 
 def lock_fd(name):
     os.makedirs(JOBS, exist_ok=True)
-    return os.open(os.path.join(JOBS, name), os.O_RDONLY | os.O_CREAT, 0o664)
+    with pinned(JOBS) as d:
+        return os.open(os.path.join(d, name), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o664)
 
 
 def take_merge_lock():
@@ -1391,7 +1434,7 @@ def make_samples(j, base, bidx):
     """One SAMPLE_LEN mp3 per dub candidate, all at the same minute of the film, into out/<id>/samples/<n>.mp3 (664 media:
     langrepack-web plays them on the card). Candidates whose length is not the base's (BD menu sounds) are dropped."""
     bp = probe(base)
-    d = os.path.join(OUT_DIR, j["id"], "samples")
+    d = os.path.join(out_folder(j["id"]), "samples")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d, exist_ok=True)
     os.chmod(d, 0o775)
@@ -1477,8 +1520,7 @@ def work_one(j):
     st = os.stat(j["path"])
     if st.st_mode & 0o777 != 0o664 or grp_name(st.st_gid) != "media":
         return save(j, "review", f"library file is {st.st_mode & 0o777:o} {grp_name(st.st_gid)}, swap needs 664 media")
-    out_dir = os.path.join(OUT_DIR, j["id"])
-    os.makedirs(out_dir, exist_ok=True)
+    out_dir = out_folder(j["id"])
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(j["path"]))[0] + ".mkv")
     if os.path.lexists(out):
         os.remove(out)  # a done job's old output is the library file's other link: never write into it
@@ -2030,7 +2072,8 @@ def cmd_forget(a):
     save(j, None, f"forgotten: {a.why}")
     d = os.path.join(JOBS, "retired")
     os.makedirs(d, exist_ok=True)
-    os.replace(job_path(a.id), os.path.join(d, f"{a.id}.{j['updated']}.json"))
+    with pinned(JOBS) as src, pinned(d) as dst:
+        os.replace(os.path.join(src, a.id + ".json"), os.path.join(dst, f"{a.id}.{j['updated']}.json"))
     print(f"{a.id}: retired ({j['state']}) to {d}")
     return 0
 
@@ -2228,11 +2271,7 @@ def cmd_override(a):
         print("override off: merges only 09:00-20:00")
         return 0
     until = time.time() + a.hours * 3600
-    tmp = OVERRIDE + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(str(int(until)))
-    os.chmod(tmp, 0o664)
-    os.replace(tmp, OVERRIDE)
+    write_file(OVERRIDE, str(int(until)))
     print(f"override on until {time.strftime('%a %H:%M', time.localtime(until))}: the timer merges outside the window until then")
 
 
@@ -2332,13 +2371,15 @@ def cleanup():
     r, err = arr("library.purge-replaced", timeout=600)
     print(f"purge-replaced: {err or r}")
     if not err:
-        with open(stamp, "w") as f:
-            f.write(today)
+        write_file(stamp, today)
 
 
 def resume_orphans(merger):
     for j in load_jobs():
         with guard(j):
+            if j["state"] in ("merging", "verified") and j.get("out") and os.path.dirname(j["out"]) != os.path.join(OUT_DIR, j["id"]):
+                save(j, "review", "its output path is not in its own out/ folder: neither removed nor swapped in")
+                continue
             if j["state"] == "merging" and not merger:
                 continue  # another run holds the merge lock: its merge is live
             if j["state"] == "merging":

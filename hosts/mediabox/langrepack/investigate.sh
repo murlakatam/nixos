@@ -11,10 +11,16 @@ max=${LANGREPACK_INVESTIGATE_MAX:-3}
 # there), so the agent can read the brief and no sandboxed agent can change it. The model is opencode's default.
 work=$HOME/.local/state/langrepack-investigate
 
-# Is terminal $1 (in space $2, if given) running an opencode agent? The sandbox's bwrap is then its foreground
-# program (but not the launch's `opencode models`); after the agent ends the tab keeps a shell.
+# Sandboxed agents can write job files, and this script runs outside their sandbox: every field is hostile. Only files
+# named after their id count, and only checked values leave jq (none goes into bash arithmetic, which runs commands).
+job_def='def job: select(type == "object" and (.id | type == "string") and .id + ".json" == (input_filename | split("/") | last)
+  and (.id | test("^[^-.]") and (test("\\p{Cc}") | not)));
+  def term: if type == "string" and test("\\At[0-9a-z]+\\z") then . else "none" end;'
+
+# Is terminal $1 running an opencode agent (that also passes the jq test $2, if given)? The sandbox's bwrap is then its
+# foreground program (but not the launch's `opencode models`).
 agent_runs() {
-  hc get "$1" --json 2>/dev/null | jq -e --arg sp "${2:-}" '.state == "live" and ($sp == "" or .labels["herdr.space"] == $sp)
+  hc get "$1" --json 2>/dev/null | jq -e --arg sp "$space" '.state == "live" and ('"${2:-true}"')
     and (.foreground.argv // [""] | (.[0] | endswith("/bin/bwrap")) and .[-1] != "models")' >/dev/null
 }
 
@@ -65,42 +71,49 @@ fi
 
 if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the web page's requests, oldest first, up to the cap
   # first, answers given on the page (langrepack ask --answer) go to the asking agent's tab, then the question closes
-  # join, not @tsv: @tsv doubles backslashes; the CLI already made the answer one line without tabs
+  # join, not @tsv: @tsv doubles backslashes. No control characters: a pasted ^C or escape could drive the terminal
   while IFS=$'\t' read -r aid term answer; do
-    # only to an investigation's tab with its agent still running: in the shell left after it the text would run
-    if ! agent_runs "$term" "$space"; then
-      echo "warning: $term is not a running investigation: the answer on $aid was not passed" >&2
+    # shellcheck disable=SC2016 # $sp is for jq
+    # only to an investigation's tab with its agent still running, and not at a dialog, which the Enter would answer
+    if ! agent_runs "$term" '.labels["herdr.space"] == $sp and .status.state != "blocked"'; then
+      echo "warning: $term is not a running investigation, or is at a dialog: the answer on $aid was not passed" >&2
     elif hc send "$term" "user answer via langrepack-web (job $aid): $answer" >/dev/null; then
       mark ask "$aid" --clear "answer passed to $term" >/dev/null || echo "warning: could not close the question on $aid" >&2
     else
       echo "warning: could not pass the answer on $aid to $term" >&2
     fi
-  done < <(jq -r 'select(.question.answer) | [.id, .question.terminal, .question.answer.text] | join("\t")' "$jobs"/*.json)
+  done < <(jq -r "$job_def"' job | select(.question.answer) | [.id, (.question.terminal | term),
+    (.question.answer.text | tostring | gsub("\\p{Cc}"; " ") | .[:500])] | join("\t")' "$jobs"/*.json)
   # one run of this script per request: it clears stale marks and checks the cap itself; exit 3 = at the cap, 75 = queue busy: the rest
   # wait for the next trigger (an agent's --clear is one)
   while IFS=$'\t' read -r id note; do
     rc=0
     "$0" "$id" "$note" || rc=$?
     ((rc != 3 && rc != 75)) || break
-  done < <(jq -rs '[.[] | select(.investigate_request and (.investigation | not))]
-    | sort_by(.investigate_request.t) | .[] | [.id, .investigate_request.note] | @tsv' "$jobs"/*.json)
+  done < <(jq -c "$job_def"' job | select(.investigate_request and (.investigation | not))
+    | [.investigate_request.t, .id, (.investigate_request.note // "" | tostring | gsub("\\p{Cc}"; " "))]' "$jobs"/*.json |
+    jq -rs 'sort_by(.[0]) | .[] | .[1:] | join("\t")')
   exit 0
 fi
 id=${1:-}
 note=${2:-}
-if [[ -z $id || $id == */* || $id == *[[:cntrl:]]* || ! -f $jobs/$id.json ]]; then
+if [[ -z $id || $id == */* || $id == [-.]* || $id == *[[:cntrl:]]* || ! -f $jobs/$id.json ]]; then
   echo "usage: langrepack-investigate <job id> [note]  (no such job: '$id')" >&2
   exit 2
 fi
 job=$jobs/$id.json
 
-# Up to $max at a time, by the queue's marks (the agent clears its own with --clear). Its tab keeps a shell after
-# the agent ends, so a live terminal alone means nothing. A mark is stale when its terminal is gone, no longer runs
-# the agent, or is older than 6 h: cleared here.
-now=$(date +%s)
+# Up to $max at a time, by the queue's marks (the agent clears its own with --clear). A mark is stale when its
+# terminal is gone or no longer runs the agent, or it is older than 6 h: cleared here.
+marks=$(jq -r "$job_def"' job | select(.investigation) | [.id, (.investigation.terminal | term),
+  (.investigation.started | type == "number" and (now - . | . > -60 and . < 6 * 3600))] | join("\t")' "$jobs"/*.json) || {
+  echo "a job file can't be read, so running investigations can't be counted: none started" >&2
+  exit 1
+}
 live=()
-while IFS=$'\t' read -r mid term started; do
-  if agent_runs "$term" && ((now - started < 6 * 3600)); then
+while IFS=$'\t' read -r mid term fresh; do
+  [[ -n $mid ]] || continue
+  if [[ $fresh == true ]] && agent_runs "$term"; then
     live+=("$mid in $term")
     if [[ $mid == "$id" ]]; then
       echo "$id is already being investigated in $term" >&2
@@ -110,14 +123,15 @@ while IFS=$'\t' read -r mid term started; do
   fi
   mark investigating "$mid" --clear "stale mark cleared by langrepack-investigate (agent in $term gone or done)" >/dev/null ||
     echo "warning: could not clear the stale mark on $mid" >&2
-done < <(jq -r 'select(.investigation) | [.id, .investigation.terminal, .investigation.started] | @tsv' "$jobs"/*.json)
+done <<<"$marks"
 if ((${#live[@]} >= max)); then
   echo "$max investigations already running (LANGREPACK_INVESTIGATE_MAX): $(printf '%s; ' "${live[@]}")" >&2
   exit 3
 fi
 
 # The agent must be marked right after it starts, which needs the queue: don't start one while it is busy.
-if ! flock -w 300 "$jobs/.lock" true; then
+# (opened for reading: flock would create the file, wherever a symlink leads)
+if [[ -e $jobs/.lock ]] && ! flock -w 300 9 9<"$jobs/.lock"; then
   echo "the queue is busy: no investigation started, try again later" >&2
   exit 75
 fi
@@ -130,7 +144,7 @@ if hc ls --json | jq -e --arg n "$name" '.terminals[] | select(.state == "live" 
   name=${name/--/-}
 fi
 stem=${id:0:80} # langrepack's merge log dirs are <yyyymmdd-hhmmss>-<stem>
-mapfile -t dirs < <(find "$logs" -mindepth 1 -maxdepth 1 -type d -name "????????-??????-$stem" 2>/dev/null | sort)
+mapfile -t dirs < <(find "$logs" -mindepth 1 -maxdepth 1 -type d -name "????????-??????-$stem" ! -name '*[[:cntrl:]]*' 2>/dev/null | sort)
 
 # the langrepack agent's terminal, by its tab's place in Herdr: the number changes, and hc in the sandbox can't look it up
 owner=$(hc ls --json | jq -r '[.terminals[] | select(.state == "live" and .where == "langrepack / langrepack") | .address][0] // ""')
@@ -169,6 +183,7 @@ EOF
   the timer do merges in its window.
 - A bug in langrepack.py belongs to the langrepack agent: ${owner:+send it your diagnosis and proposed patch (a file path) with
   \`hc send $owner "..."\`; if that is refused, }put both in your summary. Don't push langrepack.py changes yourself.
+- Never use the question tool: its dialog blocks this tab and nobody sees it. Use \`langrepack ask\` as below.
 
 ## Finish with exactly one of
 - Fixed: \`langrepack requeue $id need_rus|ready|retag "<why>"\` (or \`langrepack choose\` for a donor file).
@@ -182,12 +197,14 @@ Then clear the card's mark: \`langrepack investigating $id --clear "<one-line ou
 EOF
 } >"$brief"
 
+# No shell after the agent, and no --keep: text meant for the agent (an answer, sent as it exits) would run in that shell,
+# and a recovered TUI comes back without --auto. After a reboot the mark is stale: request the investigation again.
 # opencode by its root-owned path, not PATH: that one is the sandbox wrapper. --auto: nobody is there to approve.
 # `models` first: it waits until this folder's providers are loaded. The TUI doesn't, and sent --prompt to whatever model
 # it had by then instead of the configured default.
 # shellcheck disable=SC2016 # $1/$2 are for the inner zsh
-addr=$(hc run --bg --json --no-parent --keep --name "$name" --cwd "$work" --label "herdr.space=$space" -- \
-  zsh -lic '"$1" models >/dev/null; "$1" --auto --prompt "Read $2 and do it."; exec zsh -li' zsh "${LANGREPACK_OPENCODE:?}" "$brief" |
+addr=$(hc run --bg --json --no-parent --name "$name" --cwd "$work" --label "herdr.space=$space" -- \
+  zsh -lic '"$1" models >/dev/null; exec "$1" --auto --prompt "Read $2 and do it."' zsh "${LANGREPACK_OPENCODE:?}" "$brief" |
   jq -r .address)
 if [[ -z $addr || $addr == null ]]; then
   echo "hc run failed: no terminal started" >&2
@@ -206,7 +223,7 @@ if ! agent_runs "$addr"; then
 fi
 
 # marked before it gets a tab. No mark = the request stays open and the next trigger starts another: end this one
-if mark investigating "$id" --terminal "$addr" "$note"; then
+if mark investigating --terminal "$addr" -- "$id" "$note"; then
   place_tab "$addr" "$name" || echo "warning: $name ($addr) runs, but its tab could not be added to the layout" >&2
   echo "$name: $addr, a tab in the Herdr space 'investigations' (brief: $brief)"
   exit 0
