@@ -214,8 +214,9 @@ class Langrepack(unittest.TestCase):
                     a.json.dump({"state": state, "path": path}, f)
                 return a.op_radarr_move(mover, {"id": 1, "root": f"{d}/Regular"})
             with mock.patch.multiple(a, LIBRARY=d, JOBS=jobs, op_plex_scan=mock.DEFAULT, log=mock.DEFAULT), mock.patch.object(a.time, "sleep"):
-                with self.assertRaisesRegex(a.OpError, "langrepack job x is ready"):
-                    move("ready", f"{cur}/x.mkv")
+                for state in ("donor_download", "base_download", "ready", "retag", "merging", "verified", "swapped"):
+                    with self.assertRaisesRegex(a.OpError, f"langrepack job x is {state}"):
+                        move(state, f"{cur}/x.mkv")
                 self.assertTrue(move("ready", f"{d}/Kids/X (2001) II/x.mkv")["moved"])  # a folder that only starts the same
 
 

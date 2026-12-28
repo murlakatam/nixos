@@ -6,7 +6,7 @@
 {pkgs, ...}: let
   investigate = pkgs.writeShellApplication {
     name = "langrepack-investigate";
-    runtimeInputs = [pkgs.jq pkgs.coreutils pkgs.findutils pkgs.gnused];
+    runtimeInputs = [pkgs.jq pkgs.coreutils pkgs.findutils pkgs.gnused pkgs.util-linux];
     runtimeEnv.LANGREPACK_INVESTIGATE_SPACE = "spf11cfac3527865361d61e01784279989";
     text = builtins.readFile ./langrepack/investigate.sh;
   };

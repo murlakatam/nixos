@@ -1464,7 +1464,7 @@ def op_library_rename(m, args):
 # ---- episode file fixes (Avatar: mislabelled and joined episodes) --------------------------
 
 JOBS = REPACK + "/jobs"  # langrepack's queue; top-level *.json only ("path", "state" are stable, per langrepack)
-JOB_ACTIVE = {"donor_download", "ready", "retag", "merging", "swapped"}
+JOB_ACTIVE = {"donor_download", "base_download", "ready", "retag", "merging", "verified", "swapped"}
 STAGING = REPACK + "/.arr-staging"
 IMPORT_WAIT = 90  # s; a hardlink ManualImport finishes in seconds
 

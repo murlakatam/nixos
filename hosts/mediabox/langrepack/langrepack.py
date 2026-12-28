@@ -9,6 +9,7 @@ Design: ~/migration/docs/lang-repack-design.md, section 3.1.
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -793,15 +794,6 @@ def save(j, state=None, note=""):
     os.replace(tmp, job_path(j["id"]))
 
 
-@contextlib.contextmanager
-def guard(jid):
-    """One job of a run's loop: a crash is logged and skips this job, not the rest of the run."""
-    try:
-        yield
-    except Exception:
-        print(f"{jid}: crash, skipped in this run\n{traceback.format_exc()}", file=sys.stderr)
-
-
 def load_jobs(ids=None):
     if not os.path.isdir(JOBS):
         return []
@@ -814,6 +806,28 @@ def load_jobs(ids=None):
             with open(job_path(n), encoding="utf-8") as f:
                 out.append(json.load(f))
     return out
+
+
+CRASHED = []  # ids of this run's jobs that crashed
+NOT_THE_JOB = (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES)  # the disk or its permissions: every job would fail
+
+
+@contextlib.contextmanager
+def guard(j):
+    """One job of a run's loop: a crash is logged and noted (once) on the job as it is on disk; the run goes on."""
+    try:
+        yield
+    except Exception as e:
+        if isinstance(e, OSError) and e.errno in NOT_THE_JOB:
+            raise
+        CRASHED.append(j["id"])
+        print(f"{j['id']}: crash, skipped\n{traceback.format_exc()}", file=sys.stderr)
+        for fresh in load_jobs([j["id"]]):  # none: a season donor that was never saved
+            j.clear()  # drop its half-made changes: later loops of the run use the same dict
+            j.update(fresh)
+            note = f"crash: {type(e).__name__}: {e}"[:300]
+            if all(h["note"] != note for h in j.get("history", [])):
+                save(j, None, note)
 
 
 def guess_title(path):
@@ -1192,27 +1206,27 @@ def season_ready(sd):
 def step_jobs(ids):
     jobs = ordered(load_jobs(ids))
     for j in jobs:
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "donor_download":
                 check_download(j)
     for j in jobs:
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "base_download":
                 check_download(j, "bel_base")
     for sd in load_season_donors():
-        with guard(sd["id"]):
+        with guard(sd):
             if sd["state"] == "donor_download":
                 check_download(sd)
     for sd in load_season_donors("bases"):
-        with guard(sd["id"]):
+        with guard(sd):
             if sd["state"] == "base_download":
                 check_download(sd, "bel_base")
     for j in jobs + load_season_donors("bases"):
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "bel_found" and in_flight() < MAX_IN_FLIGHT:
                 next_base(j)
     for j in jobs:
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "need_rus" and "episode" not in j and in_flight() < MAX_IN_FLIGHT:
                 next_donor(j)
     waiting = {}  # season key -> its need_rus episodes, in queue order
@@ -1221,7 +1235,7 @@ def step_jobs(ids):
             waiting.setdefault(season_key(j), []).append(j)
     have = {sd["id"].split("/", 1)[1]: sd for sd in load_season_donors()}
     for key, eps in waiting.items():
-        with guard(key):
+        with guard(have.get(key) or {"id": f"donors/{key}"}):
             sd = have.get(key)
             if sd and sd["state"] == "ready":
                 # the pack is here but has no file for these (enqueued after it was mapped): say so instead of waiting silently
@@ -1435,7 +1449,7 @@ def cmd_samples(a):
 
 def requested_samples():
     for j in load_jobs():
-        with guard(j["id"]):
+        with guard(j):
             if j.pop("samples_wanted", None):
                 if j["state"] == "review":
                     pick_donor(j)
@@ -2225,7 +2239,7 @@ def cmd_override(a):
 def cleanup():
     jobs = load_jobs()
     for j in jobs:
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "swapped" and j.get("bel_base"):
                 save(j, "done", f"repacked on the baravik base; its torrent seeds {BASE_SEED_DAYS} days")
             b = j.get("bel_base") or {}
@@ -2241,7 +2255,7 @@ def cleanup():
                     b["removed"] = int(time.time())
                     save(j, None, f"baravik base seeded {BASE_SEED_DAYS} days; torrent removed")
     for sd in load_season_donors("bases"):
-        with guard(sd["id"]):
+        with guard(sd):
             key, b = sd["id"].split("/", 1)[1], sd.get("bel_base") or {}
             eps = [j for j in load_jobs() if j.get("base_key") == key]
             if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps) \
@@ -2254,11 +2268,11 @@ def cleanup():
                 else:
                     save(sd, "done", f"season done, seeded {BASE_SEED_DAYS} days; baravik torrent removed")
     for j in jobs:
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "swapped" and j.get("donor_key"):
                 save(j, "done", "repacked; the season donor stays until every episode is done")
     for sd in load_season_donors():
-        with guard(sd["id"]):
+        with guard(sd):
             key = sd["id"].split("/", 1)[1]
             eps = [j for j in load_jobs() if j.get("donor_key") == key]
             if sd["state"] == "ready" and eps and all(j["state"] in ("done", "exempt", "abandoned") for j in eps):
@@ -2273,7 +2287,7 @@ def cleanup():
                 else:
                     save(sd, "done", f"season done ({len(eps)} episodes); donor torrent removed" if t else "season done; torrent already gone")
     for j in load_jobs():
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] != "swapped":
                 continue
             if (j.get("donor") or {}).get("subs"):
@@ -2324,7 +2338,7 @@ def cleanup():
 
 def resume_orphans(merger):
     for j in load_jobs():
-        with guard(j["id"]):
+        with guard(j):
             if j["state"] == "merging" and not merger:
                 continue  # another run holds the merge lock: its merge is live
             if j["state"] == "merging":
@@ -2361,9 +2375,13 @@ def cmd_tick(a):
         except Exception as e:
             save(j, "review", f"crash in work: {type(e).__name__}: {e}"[:300])
             traceback.print_exc()
+            CRASHED.append(j["id"])
     if a.window == "daytime" and time.time() < override_until():
         print(f"override: merging outside the window until {time.strftime('%H:%M', time.localtime(override_until()))}")
-    return cmd_status(argparse.Namespace(json=False))
+    cmd_status(argparse.Namespace(json=False))
+    if CRASHED:
+        print(f"crashed: {', '.join(dict.fromkeys(CRASHED))}", file=sys.stderr)
+    return 1 if CRASHED else 0
 
 
 def main():

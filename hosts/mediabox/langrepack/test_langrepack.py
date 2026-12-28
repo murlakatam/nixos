@@ -2,6 +2,7 @@
   nix shell --impure --expr 'with import <nixpkgs> {}; python3.withPackages (p: [p.numpy])' -c python3 -B hosts/mediabox/langrepack/test_langrepack.py
 """
 import argparse
+import errno
 import json
 import os
 import sys
@@ -110,10 +111,39 @@ class Queue(unittest.TestCase):
 
         def check(j, slot="donor"):
             seen.append(j["id"])
+            j["donor"]["half"] = "made"
             raise KeyError("torrent")
-        with mock.patch.object(lr, "check_download", check), mock.patch("builtins.print"):
+        with mock.patch.object(lr, "check_download", check), mock.patch("builtins.print"), mock.patch.object(lr, "CRASHED", []):
             lr.step_jobs(None)
-        self.assertEqual(seen, ["a", "b"])
+            lr.step_jobs(None)
+            self.assertEqual(lr.CRASHED, ["a", "b"] * 2)
+        self.assertEqual(seen, ["a", "b"] * 2)
+        self.assertEqual([h["note"] for h in self.job("a")["history"]], ["", "crash: KeyError: 'torrent'"])  # noted once
+        self.assertEqual((self.job("a")["state"], self.job("a")["donor"]), ("donor_download", {}))
+
+    def test_a_failed_save_stops_the_run(self):
+        """A full disk is no job's fault: nothing more may be started whose result could not be saved."""
+        self.add("a", "donor_download", donor={})
+        self.add("b", "donor_download", donor={})
+        seen = []
+
+        def check(j, slot="donor"):
+            seen.append(j["id"])
+            lr.save(j, "ready")
+        for code in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES):
+            with mock.patch.object(lr, "check_download", check), mock.patch.object(lr.os, "replace", side_effect=OSError(code, "x")):
+                self.assertRaises(OSError, lr.step_jobs, None)
+        self.assertEqual(seen, ["a"] * 4)
+        self.assertEqual(self.job("a")["state"], "donor_download")
+
+    def test_tick_fails_after_a_crash(self):
+        self.add("a", "swapped", donor={"torrent": 1})
+        self.replies = {"library.purge-replaced": ({}, None)}
+        for find, rc in ((mock.Mock(side_effect=KeyError("x")), 1), (lambda d: (None, None), 0)):
+            with mock.patch.object(lr, "find_torrent", find), mock.patch.object(lr, "CRASHED", []), mock.patch("builtins.print"), \
+                    mock.patch.object(lr, "OVERRIDE", os.path.join(lr.JOBS, ".override")):
+                self.assertEqual(lr.cmd_tick(argparse.Namespace(window="daytime")), rc)
+        self.assertEqual(self.job("a")["state"], "done")
 
 
 if __name__ == "__main__":

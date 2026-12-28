@@ -68,12 +68,12 @@ if [[ ${1:-} == --pending ]]; then # eugene's path unit: start the web page's re
       echo "warning: could not pass the answer on $aid to $term" >&2
     fi
   done < <(jq -r 'select(.question.answer) | [.id, .question.terminal, .question.answer.text] | join("\t")' "$jobs"/*.json)
-  # one run of this script per request: it clears stale marks and checks the cap itself; exit 3 = at the cap, the rest
+  # one run of this script per request: it clears stale marks and checks the cap itself; exit 3 = at the cap, 75 = queue busy: the rest
   # wait for the next trigger (an agent's --clear is one)
   while IFS=$'\t' read -r id note; do
     rc=0
     "$0" "$id" "$note" || rc=$?
-    ((rc != 3)) || break
+    ((rc != 3 && rc != 75)) || break
   done < <(jq -rs '[.[] | select(.investigate_request and (.investigation | not))]
     | sort_by(.investigate_request.t) | .[] | [.id, .investigate_request.note] | @tsv' "$jobs"/*.json)
   exit 0
@@ -107,6 +107,12 @@ done < <(jq -r 'select(.investigation) | [.id, .investigation.terminal, .investi
 if ((${#live[@]} >= max)); then
   echo "$max investigations already running (LANGREPACK_INVESTIGATE_MAX): $(printf '%s; ' "${live[@]}")" >&2
   exit 3
+fi
+
+# The agent must be marked right after it starts, which needs the queue: don't start one while it is busy.
+if ! flock -w 300 "$jobs/.lock" true; then
+  echo "the queue is busy: no investigation started, try again later" >&2
+  exit 75
 fi
 
 slug=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-20 | sed -E 's/-+$//')

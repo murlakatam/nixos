@@ -12,6 +12,7 @@ set -euo pipefail
 state=${STATE_DIRECTORY:?}
 clone=$state/nixos
 pending=$state/rollback-to
+boot_default=$state/boot-default # the old one, while this deploy has changed it
 profile=/nix/var/nix/profiles/system
 log=${LOGS_DIRECTORY:?}/deploy.log
 
@@ -25,17 +26,19 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 77
 fi
 
-# Return to the system that was running before (still the boot default, unless the final switch failed or was cut off).
+# Return to the system that was running before, and to the old boot default if the final switch had begun to change it.
 rollback() {
-  local prev action=test
+  local prev old
   prev=$(cat "$pending")
-  if [ "$(readlink -f "$profile")" != "$prev" ]; then
-    nix-env -p "$profile" --set "$prev" || echo "rollback: could not reset the system profile" >&2
-    action=switch # also rewrites the boot menu
+  if [ -f "$boot_default" ]; then
+    old=$(cat "$boot_default")
+    # not a "rollback: ..." line: the deploy bot takes those for the result
+    { nix-env -p "$profile" --set "$old" && "$old/bin/switch-to-configuration" boot; } ||
+      note "could not restore the boot default $old"
   fi
   note "rollback: activating $prev ($1)"
-  "$prev/bin/switch-to-configuration" "$action" || note "rollback: switch-to-configuration test failed"
-  rm -f "$pending"
+  "$prev/bin/switch-to-configuration" test || note "rollback: switch-to-configuration test failed"
+  rm -f "$pending" "$boot_default"
 }
 
 if [ "${1:-}" = "--rollback" ]; then
@@ -78,6 +81,7 @@ if [ "$out" = "$prev" ]; then
   exit 0
 fi
 
+rm -f "$boot_default"
 echo "$prev" >"$pending"
 note "test-activate $want: $out (previous $prev)"
 if ! "$out/bin/switch-to-configuration" test; then
@@ -114,7 +118,8 @@ until why=$(healthy); do
   sleep 10
 done
 
+readlink -f "$profile" >"$boot_default"
 nix-env -p "$profile" --set "$out"
 "$out/bin/switch-to-configuration" switch
-rm -f "$pending"
+rm -f "$pending" "$boot_default"
 note "ok $want: switched to $out"

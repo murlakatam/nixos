@@ -15,7 +15,7 @@ rt=$(sed -n 's/^export PATH="\(.*\):\$PATH"$/\1/p' "$bin")
 
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-mkdir -p "$t/stub" "$t/state" "$t/logs" "$t/prev/bin" "$t/new/bin"
+mkdir -p "$t/stub" "$t/state" "$t/logs" "$t/prev/bin" "$t/new/bin" "$t/other/bin"
 grep -v '^export PATH=' "$bin" >"$t/deploy" # PATH is set below instead
 
 # A one-commit origin with a main branch.
@@ -35,8 +35,8 @@ stub sleep ':'
 stub systemctl 'exit 0'
 stub ip 'case "$*" in *addr*) echo "2: lan0    inet $LAN_ADDR/24 scope global lan0";; *route*) echo "default via 127.0.0.1 dev lan0";; esac'
 stub tailscale 'case "$1" in ip) echo 127.0.0.1;; status) echo "{\"BackendState\":\"Running\",\"Self\":{\"Online\":$TS_ONLINE}}";; esac'
-for g in prev new; do
-  printf '#!%s\nPATH=${PATH#*:}\necho "%s $1" >>%s/calls\n[ "%s" = new ] && [ -n "${NEW_STC_RC:-}" ] && exit "$NEW_STC_RC"\n[ "%s $1" = "new ${NEW_FAILS:-}" ] && exit 4\necho %s >%s/current\n' \
+for g in prev new other; do
+  printf '#!%s\nPATH=${PATH#*:}\necho "%s $1" >>%s/calls\n[ "%s" = new ] && [ -n "${NEW_STC_RC:-}" ] && exit "$NEW_STC_RC"\n[ "%s $1" = "new ${NEW_FAILS:-}" ] && exit 4\n[ "$1" = boot ] || echo %s >%s/current\n' \
     "$shell" "$g" "$t" "$g" "$g" "$t/$g" "$t" >"$t/$g/bin/switch-to-configuration"
   chmod +x "$t/$g/bin/switch-to-configuration"
 done
@@ -44,7 +44,7 @@ done
 fails=0
 # run <name> <expected exit> <expected current> <expected calls> <arg> [VAR=value...]
 run() {
-  local name=$1 want_rc=$2 want_cur=$3 want_calls=$4 arg=$5 rc cur calls
+  local name=$1 want_rc=$2 want_cur=$3 want_calls=$4 arg=$5 rc cur calls profile
   shift 5
   echo "$t/${CURRENT:-prev}" >"$t/current"
   echo "$t/${PROFILE:-prev}" >"$t/profile"
@@ -54,11 +54,13 @@ run() {
     LAN_IF=lan0 HEALTH_UNITS=sshd.service HEALTH_TIMEOUT=0 LAN_ADDR=127.0.0.1 TS_ONLINE=true "$@" \
     "$shell" "$t/deploy" "$arg" >"$t/out" 2>&1 || rc=$?
   cur=$(basename "$(cat "$t/current")")
+  profile=$(basename "$(cat "$t/profile")")
   calls=$({ grep -v '^ping\|^curl' "$t/calls" || true; } | sed 's/^nix-env .*/nix-env/' | paste -sd';')
-  if [ "$rc" = "$want_rc" ] && [ "$cur" = "$want_cur" ] && [ "$calls" = "$want_calls" ] && [ "$(cat "$t/state/rollback-to" 2>/dev/null)" = "${PENDING:-}" ]; then
+  if [ "$rc" = "$want_rc" ] && [ "$cur" = "$want_cur" ] && [ "$calls" = "$want_calls" ] && [ "$(cat "$t/state/rollback-to" 2>/dev/null)" = "${PENDING:-}" ] &&
+    [ "$profile" = "${WANT_PROFILE:-$want_cur}" ] && [ "$(basename "$(cat "$t/state/boot-default" 2>/dev/null)")" = "${SAVED:-}" ]; then
     echo "PASS $name"
   else
-    echo "FAIL $name: rc=$rc current=$cur calls=[$calls]"
+    echo "FAIL $name: rc=$rc current=$cur profile=$profile calls=[$calls]"
     sed 's/^/    /' "$t/out"
     fails=$((fails + 1))
   fi
@@ -67,7 +69,7 @@ run() {
 run "bad argument refused" 64 prev "" 'x;rm'
 run "sha that is not origin/main's head refused" 65 prev "" 0000000000000000000000000000000000000000
 run "happy path: test, health, profile, switch" 0 new "new test;nix-env;new switch" "$sha"
-CURRENT=new run "already running: no activation" 0 new "" main
+CURRENT=new PROFILE=new run "already running: no activation" 0 new "" main
 run "sshd unreachable -> rollback" 1 prev "new test;prev test" main LAN_ADDR=192.0.2.1
 run "tailscale offline -> rollback" 1 prev "new test;prev test" main TS_ONLINE=false
 run "test activation fails -> rollback" 1 prev "new test;prev test" main NEW_STC_RC=1
@@ -75,15 +77,17 @@ run "test activation fails -> rollback" 1 prev "new test;prev test" main NEW_STC
 # ExecStopPost after a crash between test and switch.
 echo "$t/prev" >"$t/state/rollback-to"
 CURRENT=new run "ExecStopPost --rollback re-activates previous" 0 prev "prev test" --rollback
-PENDING="$t/prev" run "final switch fails: left to ExecStopPost" 4 new "new test;nix-env;new switch" main NEW_FAILS=switch
-CURRENT=new PROFILE=new run "ExecStopPost --rollback after a failed switch resets the boot default" 0 prev "nix-env;prev switch" --rollback
-[ "$(cat "$t/profile")" = "$t/prev" ] || { echo "FAIL system profile not reset"; fails=$((fails + 1)); }
+PROFILE=other WANT_PROFILE=other run "health check fails, other boot default: left alone" 1 prev "new test;prev test" main TS_ONLINE=false
+PENDING="$t/prev" PROFILE=other WANT_PROFILE=new SAVED=other run "final switch fails: left to ExecStopPost" 4 new "new test;nix-env;new switch" main NEW_FAILS=switch
+CURRENT=new PROFILE=new WANT_PROFILE=other run "ExecStopPost --rollback restores that boot default" 0 prev "nix-env;other boot;prev test" --rollback
+echo "$t/other" >"$t/state/boot-default" # left by a crash
+PROFILE=prev WANT_PROFILE=prev run "a new deploy forgets an old saved boot default" 1 prev "new test;prev test" main TS_ONLINE=false
 run "ExecStopPost --rollback with nothing pending is a no-op" 0 prev "" --rollback
 
 exec 9>"$t/state/lock"
 flock 9
 echo "$t/prev" >"$t/state/rollback-to"
-CURRENT=new PENDING="$t/prev" run "ExecStopPost --rollback leaves a running deploy alone" 0 new "" --rollback
+CURRENT=new PROFILE=new PENDING="$t/prev" run "ExecStopPost --rollback leaves a running deploy alone" 0 new "" --rollback
 rm "$t/state/rollback-to"
 (command sleep 3; flock -u 9) &
 run "concurrent deploy waits for the lock" 0 new "new test;nix-env;new switch" main
