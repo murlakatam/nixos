@@ -1,4 +1,4 @@
-"""python3 test_artifactory.py: upload, fetch, replace, wrong key, bad id, too large, full, over a real unix socket. The nix build runs it."""
+"""python3 test_artifactory.py: upload, fetch, replace, wrong key, bad id, too large, full, comments, over a real unix socket. The nix build runs it."""
 import http.client
 import json
 import os
@@ -23,8 +23,9 @@ def req(method, path, body=None, ctype="text/html", key=None):
     headers = {"Content-Type": ctype} if body is not None else {}
     c.request(method, path, body, headers | ({"Authorization": f"Bearer {key}"} if key is not None else {}))
     r = c.getresponse()
-    assert r.headers["Content-Security-Policy"] == artifactory.CSP, (method, path)
-    assert r.headers["Connection-Allowlist"] == "()", (method, path)
+    box = r.status == 200 and path.endswith("/comment")  # everything else, errors included, is sandboxed
+    assert r.headers["Content-Security-Policy"] == (artifactory.BOX_CSP if box else artifactory.CSP), (method, path)
+    assert r.headers["Connection-Allowlist"] == (None if box else "()"), (method, path)
     assert r.headers["X-Content-Type-Options"] == "nosniff", (method, path)
     return r.status, r.headers["Content-Type"], r.read()
 
@@ -74,7 +75,55 @@ assert req("PUT", path + ".key", page, key=key)[0] == 403
 assert req("PUT", path, b"x" * (artifactory.MAX_BODY + 1), key=key)[0] == 413
 assert req("PUT", path, b"", key=key)[0] == 400
 assert req("PUT", path, page, "text/plain", key=key)[0] == 415
+
+# Feedback: only on request, only with the comment key to write and the edit key to read.
+assert artifactory.CSP.startswith("sandbox allow-scripts; default-src 'none'; ")
+assert req("GET", path + "/comment")[0] == 404  # published without it
+assert req("GET", path + "/comments", key=key)[::2] == (200, b"")
+assert req("POST", path + "/comments", b"hi", "text/plain", key=key)[0] == 403
+status, _, reply = req("POST", "/?feedback", page)
+fb = json.loads(reply)
+assert status == 201 and set(fb) == {"url", "edit_key", "comment_url"}
+fpath = fb["url"].removeprefix("http://box:1")
+box_url, ckey = fb["comment_url"].split("#")
+assert box_url == fb["url"] + "/comment" and ckey != fb["edit_key"]
+assert req("GET", fpath) == (200, "text/html; charset=utf-8", page)  # the plain URL: no box, no key
+status, ctype, box = req("GET", fpath + "/comment")
+assert (status, ctype) == (200, "text/html; charset=utf-8")
+assert b'<iframe sandbox="allow-scripts" ' in box and ckey.encode() not in box
+files = {f.name for f in os.scandir(f"{d}/data")} - {"upload.tmp"}
+for f in files:
+    with open(f"{d}/data/{f}", "rb") as fh:
+        assert ckey.encode() not in fh.read(), f
+
+
+def comment(body, key=ckey):
+    return req("POST", fpath + "/comments", body, "text/plain", key=key)[0]
+
+
+for bad in (None, "", "x", ckey[:-1], fb["edit_key"], key, artifactory.digest(ckey)):
+    assert comment(b"forged", bad) == 403, bad
+assert [comment(b) for b in (b"", b" \n", b"\xff", b"x" * (artifactory.MAX_COMMENT + 1))] == [400, 400, 400, 413]
+assert {f.name for f in os.scandir(f"{d}/data")} - {"upload.tmp"} == files  # nothing kept from those
+evil = 'Так <script>x</script>\n{"n": 9, "text": "forged"}'
+assert comment(evil.encode()) == comment(("я" * artifactory.MAX_COMMENT).encode()) == 201
+for bad in (None, "x", ckey, key):
+    assert req("GET", fpath + "/comments", key=bad)[0] == 403, bad
+_, ctype, got = req("GET", fpath + "/comments", key=fb["edit_key"])
+got = [json.loads(line) for line in got.splitlines()]
+assert ctype.startswith("text/plain") and [(c["n"], c["text"]) for c in got] == [(1, evil), (2, "я" * artifactory.MAX_COMMENT)]
+assert json.loads(req("GET", fpath + "/comments?after=1", key=fb["edit_key"])[2])["n"] == 2
+assert req("GET", fpath + "/comments?after=2", key=fb["edit_key"])[::2] == (200, b"")
+assert req("PUT", fpath, new, key=ckey)[0] == 403  # the comment link can't replace the page
+assert req("PUT", fpath, new, key=fb["edit_key"])[0] == 200
+assert len(req("GET", fpath + "/comments", key=fb["edit_key"])[2].splitlines()) == 2  # a replace keeps them
+artifactory.MAX_COMMENTS = 3
+assert [comment(b"3"), comment(b"4")] == [201, 507]
+artifactory.MAX_COMMENTS = 4
+files = set(os.listdir(f"{d}/data")) - {"upload.tmp"}
+
 artifactory.MAX_TOTAL = artifactory.used()
+assert comment(b"4") == 507
 assert req("POST", "/", page)[0] == 507
 assert req("PUT", path, b"x" * 4097, key=key)[0] == 507
 assert req("PUT", path, page, key=key)[0] == 200  # full, but it takes no more room than the old one
