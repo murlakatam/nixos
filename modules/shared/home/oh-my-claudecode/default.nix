@@ -18,8 +18,11 @@
           --replace-fail '"command": "node"' '"command": "${node}/bin/node"'
         substituteInPlace $r/dist/hud/index.js $r/dist/notifications/reply-listener.js \
           --replace-fail 'spawn("node",' 'spawn("${node}/bin/node",'
-        substituteInPlace $r/dist/features/rate-limit-wait/daemon.js \
-          --replace-fail "spawn('node'," "spawn('${node}/bin/node',"
+        # 5.30 spawns the daemon with process.execPath; older versions need the pin.
+        if grep -qF "spawn('node'," $r/dist/features/rate-limit-wait/daemon.js; then
+          substituteInPlace $r/dist/features/rate-limit-wait/daemon.js \
+            --replace-fail "spawn('node'," "spawn('${node}/bin/node',"
+        fi
         substituteInPlace $r/bridge/cli.cjs \
           --replace-fail 'spawn)("node", ["-e", daemonScript]' 'spawn)("${node}/bin/node", ["-e", daemonScript]'
         # shortcut: 5.8.x renders it in bridge/team.js, newer in scripts/lib/stalled-waiters.mjs; drop the team.js branch once every consumer's llm-agents is past it.
