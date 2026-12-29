@@ -1,4 +1,4 @@
-"""python3 test_artifactory.py: upload, fetch, replace, wrong key, bad id, too large, full, comments, over a real unix socket. The nix build runs it."""
+"""python3 test_artifactory.py: upload, fetch, replace, wrong key, bad id, too large, full, comments, replies, over a real unix socket. The nix build runs it."""
 import http.client
 import json
 import os
@@ -6,6 +6,7 @@ import re
 import socket
 import tempfile
 import threading
+from urllib.parse import quote
 
 d = tempfile.mkdtemp()
 os.environ.update(STATE_DIRECTORY=f"{d}/data", ARTIFACTORY_SOCKET=f"{d}/s", ARTIFACTORY_URL="http://box:1")
@@ -117,13 +118,45 @@ assert req("GET", fpath + "/comments?after=2", key=fb["edit_key"])[::2] == (200,
 assert req("PUT", fpath, new, key=ckey)[0] == 403  # the comment link can't replace the page
 assert req("PUT", fpath, new, key=fb["edit_key"])[0] == 200
 assert len(req("GET", fpath + "/comments", key=fb["edit_key"])[2].splitlines()) == 2  # a replace keeps them
+
+
+# Sections and replies.
+def reply(n, status, body, key=fb["edit_key"]):
+    return req("PUT", f"{fpath}/comments/{n}?status={status}", body, "text/plain", key=key)[0]
+
+
+def thread(key=ckey):
+    status, ctype, got = req("GET", fpath + "/thread", key=key)
+    return json.loads(got) if (status, ctype) == (200, "application/json") else status
+
+
+assert [c.get("status") for c in thread()] == [None, None]
+for bad in (None, "x", fb["edit_key"], key):
+    assert thread(bad) == 403, bad
+for bad in (None, "x", ckey, key):
+    assert reply(1, "done", b"x", bad) == 403, bad
+assert [reply(*a) for a in ((0, "done", b"x"), (3, "done", b"x"), (1, "", b"x"), (1, "nope", b"x"), (1, "done", b"\xff"),
+                            (1, "done", b"x" * (artifactory.MAX_REPLY + 1)))] == [404, 404, 400, 400, 400, 413]
+assert not any("status" in c for c in thread())
+assert [reply(1, "working", b""), reply(1, "question", "Які <b>?".encode()), reply(2, "done", b"")] == [200] * 3
+assert [(c["n"], c["status"], c["reply"]) for c in thread()] == [(1, "question", "Які <b>?"), (2, "done", "")]
+assert req("GET", fpath + "/comments?after=2", key=fb["edit_key"])[::2] == (200, b"")  # a reply doesn't end the wait
+assert req("GET", fpath + "/comments", key=fb["edit_key"])[2].count("Які".encode()) == 0
 artifactory.MAX_COMMENTS = 3
-assert [comment(b"3"), comment(b"4")] == [201, 507]
+label = "Mon 4 · <b>&?\n" + "x" * 200
+assert req("POST", f"{fpath}/comments?section={quote(label)}", b"3", "text/plain", key="x")[0] == 403
+assert req("POST", f"{fpath}/comments?section={quote(label)}", b"3", "text/plain", key=ckey)[0] == 201
+assert [c["section"] for c in thread()] == ["", "", label[:artifactory.MAX_SECTION]]
+assert json.loads(req("GET", fpath + "/comments?after=2", key=fb["edit_key"])[2])["section"] == label[:artifactory.MAX_SECTION]
+# The framed page is the page and our link script, as locked down as the page (req checks); the plain URL has no script.
+assert req("GET", fpath + "/framed")[::2] == (200, new + artifactory.LINKS) and req("GET", fpath)[2] == new
+assert req("GET", "/00000000-0000-4000-8000-000000000000/framed")[0] == 404
+assert comment(b"4") == 507
 artifactory.MAX_COMMENTS = 4
 files = set(os.listdir(f"{d}/data")) - {"upload.tmp"}
 
 artifactory.MAX_TOTAL = artifactory.used()
-assert comment(b"4") == 507
+assert comment("я".encode() * artifactory.MAX_COMMENT) == reply(1, "done", b"\xd1\x8f" * 1000) == 507
 assert req("POST", "/", page)[0] == 507
 assert req("PUT", path, b"x" * 4097, key=key)[0] == 507
 assert req("PUT", path, page, key=key)[0] == 200  # full, but it takes no more room than the old one
