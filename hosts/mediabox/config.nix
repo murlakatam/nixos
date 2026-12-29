@@ -49,6 +49,7 @@
     allowedUserIds = [
       680033455 # Eugene
       657340029 # Olga
+      9180939600 # family
     ];
     # "Available in Plex" messages to the family group. If the log says "chat not found",
     # use -1005135740760 (supergroup form of the same id).
@@ -67,6 +68,7 @@
         admin = true;
       };
       "657340029".username = "olgabrnvsk";
+      "9180939600" = {};
     };
   };
 
