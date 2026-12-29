@@ -152,8 +152,8 @@ in {
         '';
       }
       // lib.listToAttrs (map (name:
-        lib.nameValuePair ".claude/commands/${name}.md" {source = "${commandDir}/${name}.md";})
-      (commands ++ ["obsidian-research-deep"]));
+          lib.nameValuePair ".claude/commands/${name}.md" {source = "${commandDir}/${name}.md";})
+        (commands ++ ["obsidian-research-deep"]));
 
     ai.permissions.claudeCode = {
       # A leading // makes the path absolute in Claude Code permission rules.

@@ -263,25 +263,27 @@ in {
     );
 
     systemd.user = lib.mkIf (isLinux && syncedVaults != {}) {
-      services = lib.mapAttrs' (name: v:
-        lib.nameValuePair "kb-sync-${name}" {
-          Unit.Description = "Git sync of the ${name} vault";
-          Service = {
-            Type = "oneshot";
-            ExecStart = "${mkSync name v}/bin/kb-sync-${name}";
-          };
-        })
-      syncedVaults;
-      timers = lib.mapAttrs' (name: v:
-        lib.nameValuePair "kb-sync-${name}" {
-          Unit.Description = "Git sync of the ${name} vault";
-          Install.WantedBy = ["timers.target"];
-          Timer = {
-            OnCalendar = v.sync.onCalendar;
-            Persistent = true;
-          };
-        })
-      syncedVaults;
+      services =
+        lib.mapAttrs' (name: v:
+          lib.nameValuePair "kb-sync-${name}" {
+            Unit.Description = "Git sync of the ${name} vault";
+            Service = {
+              Type = "oneshot";
+              ExecStart = "${mkSync name v}/bin/kb-sync-${name}";
+            };
+          })
+        syncedVaults;
+      timers =
+        lib.mapAttrs' (name: v:
+          lib.nameValuePair "kb-sync-${name}" {
+            Unit.Description = "Git sync of the ${name} vault";
+            Install.WantedBy = ["timers.target"];
+            Timer = {
+              OnCalendar = v.sync.onCalendar;
+              Persistent = true;
+            };
+          })
+        syncedVaults;
     };
   };
 }

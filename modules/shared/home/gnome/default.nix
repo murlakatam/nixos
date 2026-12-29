@@ -91,10 +91,10 @@ in {
         "org/gnome/desktop/input-sources".xkb-options = ["grp:alt_shift_toggle"];
       }
       // lib.listToAttrs (map (b:
-        lib.nameValuePair (slot b.id) {
-          inherit (b) name command;
-          binding = b.key;
-        })
-      bindings);
+          lib.nameValuePair (slot b.id) {
+            inherit (b) name command;
+            binding = b.key;
+          })
+        bindings);
   };
 }

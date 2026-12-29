@@ -10,11 +10,12 @@
   cfg = config.dotfiles.skills;
 
   allSkills = lib.attrNames (lib.filterAttrs (_: t: t == "directory") (builtins.readDir ./.));
-  enabled = lib.filter (n:
-    !(builtins.elem n cfg.exclude)
-    && (n != "build-a-demo" || cfg.showboatPackage != null)
-    && (n != "kungfu" || config.dotfiles.kungfu.enable))
-  allSkills;
+  enabled =
+    lib.filter (n:
+      !(builtins.elem n cfg.exclude)
+      && (n != "build-a-demo" || cfg.showboatPackage != null)
+      && (n != "kungfu" || config.dotfiles.kungfu.enable))
+    allSkills;
   has = n: builtins.elem n enabled;
 
   skillText = n:
@@ -52,8 +53,8 @@ in {
         }
       ];
       home.file = lib.listToAttrs (map (n:
-        lib.nameValuePair ".claude/skills/${n}/SKILL.md" {text = skillText n;})
-      enabled);
+          lib.nameValuePair ".claude/skills/${n}/SKILL.md" {text = skillText n;})
+        enabled);
     }
 
     (lib.mkIf (has "build-a-demo") {

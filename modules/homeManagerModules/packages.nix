@@ -22,12 +22,11 @@
     devenv
     glab # GitLab CLI
     (lib.hiPrio (with dotnetCorePackages; #dotnet sdk versions
-      
-        combinePackages [
-          sdk_8_0
-          sdk_9_0
-          sdk_10_0
-        ]))
+      combinePackages [
+        sdk_8_0
+        sdk_9_0
+        sdk_10_0
+      ]))
     tree # pretty print directories
     gimp-with-plugins
     (google-chrome.override {

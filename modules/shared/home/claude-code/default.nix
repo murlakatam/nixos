@@ -20,11 +20,12 @@
   mcfg = config.ai.claudeCode;
   jq = "${pkgs.jq}/bin/jq";
 
-  sections = lib.sort (a: b:
-    if a.order == b.order
-    then a.name < b.name
-    else a.order < b.order)
-  (lib.filter (s: s.enable) (lib.mapAttrsToList (name: s: s // {inherit name;}) mcfg.memory.sections));
+  sections =
+    lib.sort (a: b:
+      if a.order == b.order
+      then a.name < b.name
+      else a.order < b.order)
+    (lib.filter (s: s.enable) (lib.mapAttrsToList (name: s: s // {inherit name;}) mcfg.memory.sections));
   ensureNl = t:
     if lib.hasSuffix "\n" t
     then t
