@@ -43,6 +43,45 @@
     ${builtins.readFile ./opencode-report.sh}
   '';
 
+  # What a worker is: a private server, so these models are its alone.
+  workerLaunch = pkgs.writeShellScript "opencode-worker-run" ''
+    export OPENCODE_CONFIG_CONTENT=${lib.escapeShellArg (builtins.toJSON {
+      default_agent = "plan";
+      agents.plan.model = cfg.worker.planModel;
+      agents.build.model = cfg.worker.buildModel;
+      # The task file is outside the project.
+      permissions = [
+        {
+          action = "external_directory";
+          resource = "~/.local/state/opencode-worker/*";
+          effect = "allow";
+        }
+      ];
+    })}
+    exec ${config.home.profileDirectory}/bin/opencode --standalone
+  '';
+
+  workerBroker = pkgs.writeShellScript "opencode-worker-broker" ''
+    PATH=${lib.makeBinPath [pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.jq pkgs.procps pkgs.util-linux]}:$PATH
+    HC=${config.home.profileDirectory}/bin/hc
+    LAUNCH=${workerLaunch}
+    ${builtins.readFile ./opencode-worker.sh}
+  '';
+
+  workerShim = pkgs.writeShellScriptBin "opencode-worker" ''
+    if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+      echo "usage: opencode-worker <project folder> [task file]  (default: task on stdin)" >&2
+      exit 2
+    fi
+    dir=$(${pkgs.coreutils}/bin/realpath -e -- "$1") || exit 2
+    out=$({
+      printf '%s\n%s\n' "$dir" "''${OPENCODE_REPORT_FROM-}"
+      ${pkgs.coreutils}/bin/cat -- "''${2:--}"
+    } | ${pkgs.socat}/bin/socat -t 60 - "UNIX-CONNECT:$OPENCODE_WORKER_SOCK")
+    echo "$out"
+    [[ $out == started\ * ]]
+  '';
+
   reportService = description: env: {
     Unit.Description = description;
     Service = {
@@ -122,6 +161,12 @@
       # shortcut: a session no TUI has opened (a subagent) gets the tab that started the service.
       args+=(--setenv OPENCODE_REPORT_FROM "''${HC_TERMINAL_ID-}")
       args+=(--setenv PATH "${hcShim}/bin:$caller_path")
+      ${lib.optionalString cfg.worker.enable ''
+        worker=$rt/opencode-worker.sock
+        [ ! -S "$worker" ] || args+=(--bind "$worker" "$worker")
+        args+=(--setenv OPENCODE_WORKER_SOCK "$worker")
+        args+=(--setenv PATH "${workerShim}/bin:${hcShim}/bin:$caller_path")
+      ''}
       for f in "$HOME"/.ssh/known_hosts "$HOME"/.ssh/*.pub; do args+=(--ro-bind-try "$f" "$f"); done
       for d in /tmp/ssh-*; do [ ! -d "$d" ] || args+=(--tmpfs "$d"); done
       if [ -S "$sock" ]; then
@@ -176,6 +221,19 @@ in {
         description = "This host's tailnet IP:port for that listener.";
       };
     };
+    worker = {
+      enable = lib.mkEnableOption "`opencode-worker`: sandboxed agents open sandboxed opencode tabs through a broker";
+      planModel = lib.mkOption {
+        type = lib.types.str;
+        default = "claude-agent/opus";
+        description = "Model of a worker's plan agent, which it starts in.";
+      };
+      buildModel = lib.mkOption {
+        type = lib.types.str;
+        default = "claude-agent/sonnet";
+        description = "Model of a worker's build agent.";
+      };
+    };
     wrap = lib.mkOption {
       type = lib.types.functionTo lib.types.package;
       readOnly = true;
@@ -205,6 +263,28 @@ in {
         "REPORT_FROM=${cfg.tailnetReport.from}"
         "REPORT_LABEL=mediabox"
       ];
+    })
+    (lib.mkIf (cfg.enable && cfg.worker.enable) {
+      systemd.user.sockets.opencode-worker = {
+        Unit.Description = "Worker broker for sandboxed opencode";
+        Socket = {
+          ListenStream = "%t/opencode-worker.sock";
+          SocketMode = "0600";
+          Accept = true;
+          MaxConnections = 4;
+        };
+        Install.WantedBy = ["sockets.target"];
+      };
+      systemd.user.services."opencode-worker@" = {
+        Unit.Description = "Start a sandboxed opencode worker";
+        Service = {
+          ExecStart = "${workerBroker}";
+          StandardInput = "socket";
+          StandardError = "journal";
+          RuntimeMaxSec = 60;
+        };
+      };
+      xdg.configFile."opencode/skills/herdr-subagent/SKILL.md".source = ./opencode-worker-skill.md;
     })
     (lib.mkIf cfg.enable {
       # For the user's own shells: fsmonitor is how a planted repo runs code from a mere

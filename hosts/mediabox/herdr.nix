@@ -66,6 +66,8 @@ in {
       dotfiles.opencode-sandbox = {
         enable = true;
         deployKeys = ["id_ed25519_github_nixos" "id_ed25519_github_brain" "id_ed25519_github_herdr_nix"];
+        # "herdr subagent" / opusplan: a sandboxed worker tab (Opus plans, Sonnet builds).
+        worker.enable = true;
       };
       dotfiles.oh-my-claudecode = {
         enable = true;
