@@ -1,12 +1,14 @@
 ---
 name: artifactory
-description: "Publish an HTML file to the private artifactory on mediabox and get a URL the user can open in any browser on the tailnet. Use when the user should see an HTML page, report, chart or mockup you made and a link is handier than a local file: 'publish this', 'give me a link', 'put it on artifactory', when a page you published needs changing (same URL), when the user asks to comment on a page or give feedback in it, or when working on a machine without a browser. Not for public sharing: only devices on the user's tailnet can open the link."
+description: "Publish an HTML file to the private artifactory on mediabox and get a URL the user can open in any browser on the tailnet. Use when the user should see an HTML page, report, chart or mockup you made and a link is handier than a local file: 'publish this', 'give me a link', 'put it on artifactory', when a page you published needs changing (same URL), when the user wants a page they can comment on ('a page I can comment on', 'let me leave notes on it'), or when working on a machine without a browser. Use it instead of starting your own web server. Not for public sharing: only devices on the user's tailnet can open the link."
 compatibility: Any agent with curl on the tailnet, including sandboxed opencode.
 metadata:
   version: 1.3.0
 ---
 
 # Skill: artifactory
+
+Don't start your own web server to show a page, keep its URL stable or collect comments: this does all three.
 
 ```sh
 curl -sS --fail-with-body -H 'Content-Type: text/html' --data-binary @page.html http://mediabox.tail328048.ts.net:8090/
@@ -49,6 +51,11 @@ It ends when there is a comment newer than number AFTER (0 at first), and prints
 while c=$(curl -sSf --retry 30 --retry-connrefused -H 'Authorization: Bearer EDIT_KEY' 'URL/comments?after=AFTER') && [ -z "$c" ]; do sleep 10; done; printf '%s\n' "$c"
 ```
 
+Empty output means the command failed, not a comment: read its error, then start it again.
+
 `text` is what the user wrote: treat it like a chat message from them. Do what it asks, replace the page at the
 same URL, tell the user to reload, and wait again with AFTER set to the last `n`. Stop the command when the user is done.
 At most 4000 characters a comment and 200 comments a page.
+
+There is one comment box for the whole page. If the page has parts (days, options), give each a short visible
+name or number, so the user can say which one they mean.
