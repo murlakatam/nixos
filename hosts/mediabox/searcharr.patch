@@ -77,6 +77,95 @@ index cc40a31..89c5917 100644
              r.raise_for_status()
          return r.json()
 \ No newline at end of file
+diff --git a/api/sonarr.py b/api/sonarr.py
+index c57d606..e931eff 100644
+--- a/api/sonarr.py
++++ b/api/sonarr.py
+@@ -8,6 +8,10 @@ https://github.com/toddrob99/searcharr
+ import time
+ from urllib.parse import quote
+ 
++import requests
++
++from bot.seasons import long_anime, monitor_only  # NIX PATCH
++
+ from .api_client import ApiClient
+ 
+ 
+@@ -60,6 +64,22 @@ class Sonarr(ApiClient):
+             for x in r
+         ]
+ 
++    def picker_data(self, r):
++        """NIX PATCH: extras for the result keyboard. Never raises.
++
++        series/lookup has no episode counts, so anime needs one skyhook request.
++        """
++        if not r.get("id") and "Anime" in r.get("genres", []):
++            try:
++                show = requests.get(
++                    f"https://skyhook.sonarr.tv/v1/tvdb/shows/en/{r['tvdbId']}", timeout=10
++                )
++                show.raise_for_status()
++                return {**r, "longAnime": long_anime(show.json()["episodes"])}
++            except Exception as e:
++                self.logger.warning(f"No episode list for the anime button: {type(e).__name__}")
++        return r
++
+     def _series_internal_id(self, tvdb_id):
+         """Get the internal ID for a series by TVDB ID.
+         
+@@ -146,6 +166,11 @@ class Sonarr(ApiClient):
+                 if s["seasonNumber"] != max_season:
+                     s.update({"monitored": False})
+                     
++        # NIX PATCH: season picker
++        sn = additional_data.get("sn")
++        if sn:
++            monitor_only(series_info["seasons"], sn)
++
+         # Process tags
+         tags = additional_data.get("t", "")
+         if len(tags):
+@@ -175,4 +200,8 @@ class Sonarr(ApiClient):
+             },
+         }
+ 
++        # NIX PATCH: one chosen season must not pull in future ones (Sonarr's default is "all")
++        if sn and sn != "all":
++            params["monitorNewItems"] = "none"
++
+         return self._api_post("series", params)
+\ No newline at end of file
+diff --git a/bot/callbacks/base/navigation.py b/bot/callbacks/base/navigation.py
+index 5fae999..c4c27b7 100644
+--- a/bot/callbacks/base/navigation.py
++++ b/bot/callbacks/base/navigation.py
+@@ -12,7 +12,7 @@ from bot.utils.log import set_up_logger
+ logger = set_up_logger("callbacks.base.navigation")
+ 
+ 
+-async def handle_navigation(update, context, kind, convo, cid, i, op):
++async def handle_navigation(update, context, kind, convo, cid, i, op, enrich=None):
+     """Handle navigation callbacks (prev/next) for content browsing.
+     
+     Args:
+@@ -36,6 +36,7 @@ async def handle_navigation(update, context, kind, convo, cid, i, op):
+         
+         # Get previous item
+         r = convo["results"][i - 1]
++        r = enrich(r) if enrich else r  # NIX PATCH
+         reply_message, reply_markup = prepare_response(
+             kind, r, cid, i - 1, len(convo["results"])
+         )
+@@ -54,6 +55,7 @@ async def handle_navigation(update, context, kind, convo, cid, i, op):
+             
+         # Get next item
+         r = convo["results"][i + 1]
++        r = enrich(r) if enrich else r  # NIX PATCH
+         reply_message, reply_markup = prepare_response(
+             kind, r, cid, i + 1, len(convo["results"])
+         )
 diff --git a/bot/callbacks/base/tag_selection.py b/bot/callbacks/base/tag_selection.py
 index e461401..ced904b 100644
 --- a/bot/callbacks/base/tag_selection.py
@@ -107,10 +196,46 @@ index db582d5..8ff88f0 100644
          await query.message.reply_text(translate("added", title=r["title"]))
          await query.message.delete()
 diff --git a/bot/callbacks/sonarr_callbacks.py b/bot/callbacks/sonarr_callbacks.py
-index b5877f7..f2c2954 100644
+index b5877f7..b29e095 100644
 --- a/bot/callbacks/sonarr_callbacks.py
 +++ b/bot/callbacks/sonarr_callbacks.py
-@@ -183,6 +183,9 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
+@@ -5,7 +5,7 @@ Sonarr-Specific Callback Handlers
+ By Todd Roberts
+ https://github.com/toddrob99/searcharr
+ """
+-from bot.utils.conversation import get_add_data, update_add_data, delete_conversation
++from bot.utils.conversation import clear_add_data, get_add_data, update_add_data, delete_conversation
+ from bot.utils.formatting import prepare_response
+ from bot.utils.text import translate
+ from bot.utils.log import set_up_logger
+@@ -53,7 +53,14 @@ async def handle_sonarr_callback(update, context, bot, convo, cid, i, op, op_fla
+     if op == "add":
+         await handle_add_series(update, context, bot, convo, cid, i, op_flags)
+     elif op == "prev" or op == "next":
+-        await handle_navigation(update, context, "series", convo, cid, i, op)
++        await handle_navigation(update, context, "series", convo, cid, i, op, enrich=bot.sonarr.picker_data)
++    elif op == "seasons":  # NIX PATCH: "More" in the season picker
++        r = bot.sonarr.picker_data(convo["results"][i])
++        _, reply_markup = prepare_response(
++            "series", r, cid, i, len(convo["results"]), page=int(op_flags["pg"])
++        )
++        await query.message.edit_reply_markup(reply_markup=reply_markup)
++        await query.answer()
+     elif op == "cancel" or op == "done":
+         await handle_cancel(update, context, convo, cid, i, op)
+     else:
+@@ -79,6 +86,10 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
+     # Get the series result
+     r = convo["results"][i]
+     
++    # NIX PATCH: a new add starts clean; add_data is per conversation, not per result
++    if not op_flags or "sn" in op_flags or "st" in op_flags:
++        clear_add_data(cid)
++
+     # If we have flags, process them first
+     if op_flags:
+         for k, v in op_flags.items():
+@@ -183,6 +194,9 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
      
      # Step 7: Handle the result
      if added:
@@ -257,6 +382,19 @@ index 59bfbb2..793e238 100644
      else:
          await update.message.reply_text(translate("no_features"))
 \ No newline at end of file
+diff --git a/bot/commands/series.py b/bot/commands/series.py
+index 97e247a..843e9f3 100644
+--- a/bot/commands/series.py
++++ b/bot/commands/series.py
+@@ -77,7 +77,7 @@ async def series_command(update, context, bot):
+     )
+     
+     # Prepare response for first result
+-    r = results[0]
++    r = bot.sonarr.picker_data(results[0])  # NIX PATCH
+     reply_message, reply_markup = prepare_response(
+         "series", r, cid, 0, len(results)
+     )
 diff --git a/bot/commands/start.py b/bot/commands/start.py
 index 20ee68e..c3fefaa 100644
 --- a/bot/commands/start.py
@@ -1202,6 +1340,53 @@ index 31280ef..9d5f4df 100644
          # Start the bot
          application.run_polling()
 \ No newline at end of file
+diff --git a/bot/seasons.py b/bot/seasons.py
+new file mode 100644
+index 0000000..5087751
+--- /dev/null
++++ b/bot/seasons.py
+@@ -0,0 +1,41 @@
++"""NIX PATCH: season picker logic for /series (pure functions, tested in tests/test_seasons.py)."""
++
++PAGE = 12
++LONG_SEASON = 30
++
++
++def numbers(seasons):
++    """Regular season numbers; specials (0) are never offered."""
++    return sorted(s["seasonNumber"] for s in seasons or [] if s["seasonNumber"] > 0)
++
++
++def picker(seasons, page=0):
++    """Rows of (label, callback flag, done). Empty when there is nothing to choose."""
++    nums = numbers(seasons)
++    if len(nums) < 2:
++        return []
++    pages = (len(nums) - 1) // PAGE + 1
++    page %= pages
++    chunk = nums[page * PAGE : (page + 1) * PAGE]
++    rows = [[(f"S{n}", f"sn={n}", False) for n in chunk[i : i + 4]] for i in range(0, len(chunk), 4)]
++    if pages > 1:
++        rows.append([("more", f"pg={(page + 1) % pages}", False)])
++    rows.append([("all", "sn=all", False)])
++    return rows
++
++
++def monitor_only(seasons, sn):
++    """Set monitored on every season: only number sn, or all but specials for "all"."""
++    for s in seasons:
++        n = s["seasonNumber"]
++        s["monitored"] = n > 0 if sn == "all" else n == int(sn)
++
++
++def long_anime(episodes):
++    """Absolute numbering matters: some regular season has more than LONG_SEASON episodes."""
++    count = {}
++    for e in episodes:
++        n = e.get("seasonNumber", 0)
++        if n > 0:
++            count[n] = count.get(n, 0) + 1
++    return max(count.values(), default=0) > LONG_SEASON
 diff --git a/bot/status.py b/bot/status.py
 new file mode 100644
 index 0000000..0e86f82
@@ -1594,10 +1779,26 @@ index d241c37..d523760 100644
  DBLOCK = Lock()
  
 diff --git a/bot/utils/formatting.py b/bot/utils/formatting.py
-index 73c6824..2998b91 100644
+index 73c6824..5fbd91c 100644
 --- a/bot/utils/formatting.py
 +++ b/bot/utils/formatting.py
-@@ -136,7 +136,8 @@ def prepare_response(
+@@ -7,6 +7,7 @@ https://github.com/toddrob99/searcharr
+ """
+ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+ 
++from bot.seasons import picker  # NIX PATCH
+ from bot.utils.text import translate
+ from bot.utils.log import set_up_logger
+ 
+@@ -24,6 +25,7 @@ def prepare_response(
+     quality_profiles=None,
+     monitor_options=None,
+     tags=None,
++    page=0,
+ ):
+     """Prepare a response message and keyboard markup.
+     
+@@ -136,15 +138,29 @@ def prepare_response(
                  keyboard.append(
                      [
                          InlineKeyboardButton(
@@ -1607,6 +1808,38 @@ index 73c6824..2998b91 100644
                              callback_data=f"{cid}^^^{i}^^^add^^^p={p['id']}",
                          )
                      ],
+                 )
+ 
++    # NIX PATCH: season picker instead of the Add button for series with 2+ seasons
++    season_rows = picker(r.get("seasons"), page) if not add and kind == "series" and not r["id"] else []
++    for row in season_rows:
++        keyboard.append(
++            [
++                InlineKeyboardButton(
++                    translate("more_button") if label == "more" else translate("all_seasons") if label == "all" else label,
++                    callback_data=f"{cid}^^^{i}^^^{'seasons' if flag.startswith('pg=') else 'add'}^^^{flag}",
++                )
++                for label, flag, _ in row
++            ]
++        )
++
+     # Add action buttons
+     keyboardActRow = []
+-    if not add:
++    if not add and not season_rows:
+         if not r["id"]:
+             keyboardActRow.append(
+                 InlineKeyboardButton(
+@@ -173,7 +189,8 @@ def prepare_response(
+         keyboard.append(keyboardActRow)
+     
+     # Add anime option for series
+-    if not add and kind == "series" and "Anime" in r.get("genres", []):
++    # NIX PATCH: only new anime with long seasons (Sonarr.picker_data sets longAnime)
++    if not add and kind == "series" and not r["id"] and r.get("longAnime"):
+         keyboard.append(
+             [
+                 InlineKeyboardButton(
 diff --git a/bot/utils/log.py b/bot/utils/log.py
 index 577cba0..fc8ce23 100644
 --- a/bot/utils/log.py
@@ -1695,10 +1928,10 @@ index 8a4845c..0cdf0d4 100644
  
 diff --git a/lang/be-by.yml b/lang/be-by.yml
 new file mode 100644
-index 0000000..075c04a
+index 0000000..714d2a8
 --- /dev/null
 +++ b/lang/be-by.yml
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +language_ietf: be-by
 +language_label: Беларуская
 +
@@ -1749,6 +1982,7 @@ index 0000000..075c04a
 +add_button: Дадаць {kind}!
 +already_added_button: Ужо дададзена!
 +cancel_search_button: Скасаваць пошук
++more_button: Яшчэ >
 +add_series_anime_button: Дадаць серыял як Аніме!
 +unexpected_error: Нешта пайшло не так!
 +remove_user_button: Выдаліць
@@ -1797,10 +2031,18 @@ index 0000000..075c04a
 +start_declarative_admin_ok: Вы ўжо адміністратар. Адміністратары задаюцца ў канфігурацыі сервера (Nix).
 +help_desc_help: спіс каманд
 diff --git a/lang/en-us.yml b/lang/en-us.yml
-index 8bff323..19af13f 100644
+index 8bff323..b95be39 100644
 --- a/lang/en-us.yml
 +++ b/lang/en-us.yml
-@@ -59,3 +59,39 @@ help_sonarr: Use {series_commands} to add a series to Sonarr.
+@@ -48,6 +48,7 @@ add_path_button: Add to {path}
+ add_button: Add {kind}!
+ already_added_button: Already Added!
+ cancel_search_button: Cancel Search
++more_button: More >
+ add_series_anime_button: Add Series as Anime Type!
+ unexpected_error: Something went wrong!
+ remove_user_button: Remove
+@@ -59,3 +60,39 @@ help_sonarr: Use {series_commands} to add a series to Sonarr.
  help_radarr: Use {movie_commands} to add a movie to Radarr.
  no_features: Sorry, but all of my features are currently disabled.
  admin_help: Since you are an admin, you can also use {commands} to manage users.
@@ -1840,3 +2082,54 @@ index 8bff323..19af13f 100644
 +start_declarative_admin: Admins are set in the server configuration (Nix). The password changes nothing here.
 +start_declarative_admin_ok: You are already an admin. Admins are set in the server configuration (Nix).
 +help_desc_help: list of commands
+diff --git a/tests/test_seasons.py b/tests/test_seasons.py
+new file mode 100644
+index 0000000..c2645d3
+--- /dev/null
++++ b/tests/test_seasons.py
+@@ -0,0 +1,45 @@
++# NIX PATCH: run by the package build (python tests/test_seasons.py)
++import os
++import sys
++import unittest
++
++sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
++
++from bot.seasons import long_anime, monitor_only, picker
++
++
++def seasons(n, specials=False):
++    return [{"seasonNumber": i, "monitored": True} for i in range(0 if specials else 1, n + 1)]
++
++
++def flags(rows):
++    return [[b[1] for b in row] for row in rows]
++
++
++class Picker(unittest.TestCase):
++    def test_one_season_has_no_picker(self):
++        self.assertEqual(picker(seasons(1, specials=True)), [])
++
++    def test_two_seasons(self):
++        self.assertEqual(flags(picker(seasons(2, specials=True))), [["sn=1", "sn=2"], ["sn=all"]])
++
++    def test_more_only_past_twelve(self):
++        self.assertNotIn(["pg=1"], flags(picker(seasons(12))))
++        self.assertEqual(flags(picker(seasons(13)))[-2:], [["pg=1"], ["sn=all"]])
++        self.assertEqual(flags(picker(seasons(13), page=1)), [["sn=13"], ["pg=0"], ["sn=all"]])
++
++    def test_monitor_only(self):
++        s = seasons(3, specials=True)
++        monitor_only(s, "2")
++        self.assertEqual([x["monitored"] for x in s], [False, False, True, False])
++        monitor_only(s, "all")
++        self.assertEqual([x["monitored"] for x in s], [False, True, True, True])
++
++    def test_long_anime(self):
++        eps = lambda season, n: [{"seasonNumber": season}] * n
++        self.assertFalse(long_anime(eps(1, 30) + eps(2, 30) + eps(0, 99)))
++        self.assertTrue(long_anime(eps(1, 12) + eps(2, 31)))
++
++
++if __name__ == "__main__":
++    unittest.main()
