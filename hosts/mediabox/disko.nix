@@ -91,6 +91,27 @@
       };
     };
 
+    # Seagate 2TB in a USB enclosure (bought used): spare backup volume, no jobs write to it yet.
+    # SMART long test clean 2026-12-15, but 1,801 old uncorrectable errors and it ran at 59 C under
+    # load in its old enclosure. Not for the only copy of anything.
+    # Partitioned and formatted by hand (partlabel and label as disko would).
+    backup3 = {
+      type = "disk";
+      device = "/dev/disk/by-id/ata-ST2000DM001-9YN164_Z1E01QY1";
+      content = {
+        type = "gpt";
+        partitions.backup3 = {
+          size = "100%";
+          content = {
+            type = "btrfs";
+            extraArgs = ["-f" "-L" "backup3"];
+            mountpoint = "/srv/backup3";
+            mountOptions = ["compress=zstd" "noatime" "nofail"];
+          };
+        };
+      };
+    };
+
     # WD Red Plus 8TB: main drive (media + photos, docs/8tb-layout.md). Top level at /srv/main
     # (snapshots live in /srv/main/.snapshots). @media = library + Transmission together:
     # hardlinks need ONE subvolume. @photos = photos and home videos in one tree. Movies/TV have
