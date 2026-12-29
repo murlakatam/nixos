@@ -22,6 +22,8 @@
   #      at start (then exits; systemd restarts it) instead of disabling movies/series for the run.
   #  11. /series season picker (bot/seasons.py, tested at build); "add as anime" only for new anime
   #      with a season of over 30 episodes (skyhook lookup).
+  #  12. /series on a series already in Sonarr: the same picker requests a missing season (tags the
+  #      requester, so they get the "in Plex" message).
   searcharr = pkgs.python3Packages.buildPythonApplication rec {
     pname = "searcharr";
     version = "3.4.0";
