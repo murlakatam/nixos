@@ -226,6 +226,7 @@ arr-tools library.swap --old "/srv/media/Media/Movies/Kids/<file>.mp4" \
 - `old` must be group media and group-writable (664) too: keeping its backup link needs that
   (fs.protected_hardlinks). Library files Radarr wrote 644 are refused, library unchanged. Check
   `stat -c '%a %G'` at probe time and report 644 files to the user; you can't chmod them.
+  In the opencode sandbox group media shows as `nogroup`: that is not a fault.
 - Refused if old's inode or mtime changed since your probe. The name keeps old's stem and takes new's
   extension (`.mp4` -> `.mkv`). The library name never disappears during the swap.
 - Old is kept as a hardlink in `repack/.replaced/<date>/<path under Media>` for a week (user rule).

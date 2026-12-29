@@ -2,6 +2,7 @@
   nix shell nixpkgs#python3 -c python3 -B hosts/mediabox/anibel/test_anibel.py
 """
 import http.server
+import io
 import os
 import sys
 import tempfile
@@ -102,6 +103,46 @@ class Drive(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "size 5 != 9"):
                 anibel.drive_raw({"id": "x", "size": 9}, d, "ep 1", mock.Mock())
             self.assertEqual(os.listdir(d), [])
+
+
+class StagingGroup(unittest.TestCase):
+    """enqueue's check of the staging dirs' group, on the host and in a sandbox that maps only group users (100)."""
+    MEDIA, USERS, OVERFLOW = 989, 100, 65534
+
+    def enqueue(self, gid_map, dir_gid):
+        """Queue an rm with the staging dirs shown as group dir_gid; -> the number of queued requests."""
+        real_open, real_stat = open, os.stat
+        proc = {"/proc/self/gid_map": gid_map, "/proc/sys/kernel/overflowgid": f"{self.OVERFLOW}\n"}
+
+        def fake_open(path, *a, **kw):
+            return io.StringIO(proc[path]) if path in proc else real_open(path, *a, **kw)
+
+        with tempfile.TemporaryDirectory() as d:
+            dirs = {"STAGING": d, "QUEUE": os.path.join(d, "queue"), "STATUS": os.path.join(d, "status"), "WORK": os.path.join(d, ".work")}
+
+            def fake_stat(path, *a, **kw):
+                st = real_stat(path, *a, **kw)
+                return mock.Mock(st_mode=0o42775, st_gid=dir_gid) if path in dirs.values() else st
+
+            os.mkdir(os.path.join(d, "x"))
+            with mock.patch.multiple(anibel, **dirs), mock.patch.object(anibel, "open", fake_open, create=True), \
+                    mock.patch.object(anibel.os, "stat", fake_stat), \
+                    mock.patch.object(anibel.grp, "getgrnam", lambda name: mock.Mock(gr_gid=self.MEDIA)), \
+                    mock.patch.object(anibel.grp, "getgrgid", lambda gid: mock.Mock(gr_name=str(gid))):
+                anibel.enqueue(None, None, False, "x", op="rm")
+            return len(os.listdir(dirs["QUEUE"]))
+
+    HOST = "         0          0 4294967295\n"
+    SANDBOX = "       100        100          1\n"
+
+    def test_group_media_is_accepted(self):
+        self.assertEqual(self.enqueue(self.HOST, self.MEDIA), 1)
+        self.assertEqual(self.enqueue(self.SANDBOX, self.OVERFLOW), 1)
+
+    def test_other_groups_are_refused(self):
+        for gid_map, gid in ((self.HOST, self.USERS), (self.HOST, self.OVERFLOW), (self.SANDBOX, self.USERS)):
+            with self.assertRaisesRegex(SystemExit, "must be group media"):
+                self.enqueue(gid_map, gid)
 
 
 if __name__ == "__main__":

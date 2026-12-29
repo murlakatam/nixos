@@ -341,6 +341,17 @@ def rm_dir(out):
     return out_dir("-", out)
 
 
+def shown_gid(gid):
+    """The st_gid a file of group `gid` has for this process: inside a user namespace (the opencode sandbox on this
+    box maps only the caller's own group) every other group is shown as the overflow gid."""
+    with open("/proc/self/gid_map") as f:
+        ranges = [[int(x) for x in line.split()] for line in f]
+    if any(first <= gid < first + count for first, _, count in ranges):
+        return gid
+    with open("/proc/sys/kernel/overflowgid") as f:
+        return int(f.read())
+
+
 def enqueue(slug, episodes, audio_only, out, op="fetch", subs_only=False):
     """op fetch: download; op rm: the worker deletes folder `out` (the caller can't: its files are the worker's)."""
     if op == "rm":
@@ -361,7 +372,7 @@ def enqueue(slug, episodes, audio_only, out, op="fetch", subs_only=False):
         for d in (STAGING, QUEUE, STATUS):
             os.makedirs(d, mode=0o2775, exist_ok=True)
             st = os.stat(d)
-            if st.st_mode & 0o2070 != 0o2070 or st.st_gid != grp.getgrnam(GROUP).gr_gid:
+            if st.st_mode & 0o2070 != 0o2070 or st.st_gid != shown_gid(grp.getgrnam(GROUP).gr_gid):
                 raise SystemExit(f"{d}: must be group {GROUP}, mode 2775 (setgid, group-writable) so the worker can write; "
                                  f"is {grp.getgrgid(st.st_gid).gr_name} {stat.S_IMODE(st.st_mode):o}. Fix by hand, or ask the user.")
     finally:
