@@ -43,6 +43,8 @@
     ];
 
     dontBuild = true;
+    # Plain scripts, no Python package metadata to check.
+    dontCheckPythonMetadata = true;
     installPhase = ''
       runHook preInstall
       mkdir -p $out/share/searcharr $out/bin

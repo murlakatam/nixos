@@ -9,7 +9,10 @@
   baravik = config.mediabox.baravik; # options in prowlarr.nix
   notify = config.local.searcharr.notify;
   hookOn = notify.enable && config.local.searcharr.enable;
-  declarr = inputs.declarr.packages.${pkgs.stdenv.hostPlatform.system}.declarr;
+  # The fork says 0.1.0 in Nix and 1.0 in pyproject.toml, which nixpkgs now refuses.
+  declarr = inputs.declarr.packages.${pkgs.stdenv.hostPlatform.system}.declarr.overrideAttrs {
+    dontCheckPythonMetadata = true;
+  };
 
   # sops keys (secrets/mediabox.yaml), each a single plain value; set from your own terminal
   # (see docs/mediabox-step17-declarr.md). The *-apikey ones are the CURRENT keys from config.xml.
