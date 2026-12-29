@@ -1,0 +1,12 @@
+D|Sat 2|Arrive and unwind|Arrive||Low tide 1:30pm.
+R|home|Gallery and a swim|5 min drive · easy walk||Art Gallery of NSW;Bondi Beach NSW
+S|2pm|[[Art Gallery|Art Gallery of NSW, Sydney]] {{https://www.artgallery.nsw.gov.au/}}, open until 5pm.
+S|4pm|Swim at [[Bondi Beach]].
+R|home|[No beach] Botanic garden|3 km walk||Royal Botanic Garden Sydney
+S|2pm|Walk through the [[garden|Royal Botanic Garden Sydney]].
+R|dog|Harbour walk|10 min drive · call first||Rose Bay NSW
+S|2pm|Walk at [[Rose Bay|Rose Bay NSW]], **dog on lead**.
+
+D|Sun 3|Home|Home||Check out by 10am.
+R|home|Last ride for coffee|6 km return ride||Centennial Park NSW
+S|9am|Ride in [[Centennial Park|Centennial Park NSW]].

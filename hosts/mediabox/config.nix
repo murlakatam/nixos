@@ -24,6 +24,7 @@
     ./langrepack-investigate.nix
     ./ai-ask.nix
     ./artifactory.nix
+    ./trip-planner.nix
     ./anibel.nix
     ./baravik-index.nix
     ./telegram-requests.nix

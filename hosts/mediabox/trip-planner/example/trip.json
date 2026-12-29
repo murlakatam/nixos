@@ -1,0 +1,15 @@
+{
+  "title": "Example Bay",
+  "dates": "2–3 March 2030",
+  "start": "2030-03-02",
+  "base": "Sydney NSW",
+  "lat": -33.87,
+  "lon": 151.21,
+  "sea": [-33.85, 151.3],
+  "timezone": "Australia/Sydney",
+  "hero": "",
+  "modes": [
+    {"id": "home", "label": "🏠 Dog at home"},
+    {"id": "dog", "label": "🐕 Dog with us"}
+  ]
+}
