@@ -64,7 +64,7 @@ const $ = (s) => document.querySelector(s), page = location.pathname.replace(/\/
 const form = $("form"), frame = $("iframe"), state = $("output"), list = $("#list"), dialog = $("dialog"), go = $("dialog a");
 const auth = () => ({Authorization: "Bearer " + location.hash.slice(1)});
 const add = (tag, text) => list.appendChild(document.createElement(tag)).textContent = text;
-let shown, timer;
+let shown, timer, closed = 0;
 
 async function loadPage() {
   frame.src = framed;
@@ -115,19 +115,23 @@ form.onsubmit = async (e) => {
   form.send.disabled = false;
 };
 
-// The page asks for a link. Only after a real click or key press, one at a time (so the address can't change under the
-// user's finger), Cancel has the focus, and Open comes a second later (so a double click can't hit it).
+// The page asks for a link. Only after a real click or key press in it, one at a time (so the address can't change under
+// the user's finger) and not within 5 s of the last one (so it can't get in the way of commenting). Cancel has the focus,
+// and Open comes a second later (so a double click can't hit it). No user:password@, which can pass for the host.
 onmessage = (e) => {
   if (e.source !== frame.contentWindow || dialog.open || !navigator.userActivation.isActive) return;
+  if (document.activeElement !== frame || Date.now() - closed < 5000) return;
   let url;
   try { url = new URL(e.data.link); } catch { return; }
-  if (!/^https?:$/.test(url.protocol)) return;
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
+  $("#host").textContent = url.host;
   $("#address").textContent = go.href = url.href;
   go.style.visibility = "hidden";
   clearTimeout(timer);
   timer = setTimeout(() => { go.style.visibility = ""; }, 1000);
   dialog.showModal();
 };
+dialog.onclose = () => { closed = Date.now(); };
 go.onclick = $("#cancel").onclick = () => dialog.close();
 
 loadPage().then(loadComments).catch((err) => { state.textContent = "Can't load the comments: " + err.message; });
@@ -150,6 +154,7 @@ BOX = f"""<!doctype html>
   select, textarea, button, dialog a {{ font: inherit; min-height: 44px }}
   dialog {{ box-sizing: border-box; width: min(100% - 16px, 32rem) }}
   #address {{ max-height: 40dvh; overflow: auto; font-family: monospace }}
+  #host {{ font-weight: bold }}
   dialog a {{ display: inline-block; padding: 10px 24px; box-sizing: border-box }}
 </style>
 <iframe sandbox="allow-scripts" title="The page"></iframe>
@@ -161,6 +166,7 @@ BOX = f"""<!doctype html>
 </form>
 <dialog aria-labelledby="ask">
   <p id="ask">Open this address in a new tab?</p>
+  <p id="host"></p>
   <p id="address"></p>
   <button id="cancel">Cancel</button> <a target="_blank" rel="noopener noreferrer">Open</a>
 </dialog>

@@ -78,7 +78,7 @@ const shot = async (session, name) => {
 };
 
 const PAGE = `<!doctype html><meta name="viewport" content="width=device-width"><h1>Trip</h1>
-<p><a id="map" href="${SITE}/map?q=a%20b#x">Map</a> <a id="anchor" href="#d2">Tue</a> <button id="bad">bad</button> <button id="swap">swap</button></p>
+<p><a id="map" href="${SITE}/map?q=a%20b#x">Map</a> <a id="anchor" href="#d2">Tue</a> <button id="bad">bad</button> <button id="swap">swap</button> <a id="long" href="${SITE}/${"a".repeat(5000)}">Long</a></p>
 <section id="d1" data-comment="Mon 4"><h2>Mon</h2><p style="height:900px">…</p></section>
 <section id="d2" data-comment="Tue 5 <img src=x onerror=alert(1)>"><h2>Tue</h2><p style="height:900px">…</p></section>
 <script>
@@ -87,7 +87,7 @@ t("hash", () => parent.location.hash); t("form", () => parent.document.forms[0])
 seen.popup = String(open("${SITE}/popup"));
 for (const p of ["/comments", "/thread"]) fetch(location.href.replace("/framed", p), {method: p === "/thread" ? "GET" : "POST", headers: {Authorization: "Bearer x"}, body: p === "/thread" ? undefined : "forged"}).then(() => { seen[p] = "GOT"; }, () => { seen[p] = "blocked"; });
 ask("${SITE}/unasked");
-bad.onclick = () => { seen.clickPopup = String(open("${SITE}/popup2")); for (const l of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "blob:null/x", "nonsense", {}, null]) ask(l); parent.postMessage(null, "*"); parent.postMessage("x", "*"); };
+bad.onclick = () => { seen.clickPopup = String(open("${SITE}/popup2")); for (const l of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "blob:null/x", "nonsense", {}, null, "https://www.google.com%2Faaa@evil.example/x", "https://:pw@evil.example/"]) ask(l); parent.postMessage(null, "*"); parent.postMessage("x", "*"); };
 swap.onclick = () => { ask("${SITE}/first"); setInterval(() => { ask("${SITE}/swapped"); parent.focus(); }, 50); };
 </script>`;
 
@@ -150,7 +150,18 @@ try {
   assert.equal(await js(sessionId, "opener"), null);
   await cdp("Target.closeTarget", {targetId: tab.targetId});
   await cdp("Page.bringToFront", {}, top);
-  await sleep(500);
+  await sleep(5000); // it may not ask again sooner
+
+  // A long address leaves the host and the buttons in view.
+  await click(top, "#long", frame);
+  assert.equal((await asked()).length, SITE.length + 5001);
+  assert.equal(await js(top, `document.querySelector("#host").textContent`), new URL(SITE).host);
+  assert.ok(await js(top, `["#host", "#cancel", "dialog a"].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.height; })`));
+  await shot(top, "long");
+  await click(top, "#cancel");
+  await click(top, "#map", frame);
+  assert.equal(await asked(), false);
+  await sleep(5000);
 
   // While asked, the page can't change the address, and Enter means Cancel.
   await click(top, "#swap", frame);
@@ -160,6 +171,14 @@ try {
   await sleep(300);
   assert.equal(await tabs(), before);
   assert.equal(visits.length, 1);
+
+  // It keeps asking, and still can't get in the way of a comment.
+  await sleep(4000);
+  await click(top, "textarea");
+  await sleep(1500);
+  await cdp("Input.insertText", {text: "still here"}, top);
+  assert.equal(await asked(), false);
+  assert.equal(await js(top, "form.text.value"), "still here");
 
   // The plain URL: links stay dead, and the hostile page still gets nowhere (Chrome shows its own error page).
   await open(upload.url);
