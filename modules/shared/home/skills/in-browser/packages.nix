@@ -8,11 +8,16 @@
       hash = "sha256-KU4mCqClcPSge77/GLzVw+VtIa1WH9EkFUpsUrkZmnU=";
     };
     sourceRoot = ".";
+    nativeBuildInputs = [pkgs.makeWrapper];
     dontBuild = true;
+    # Without a browser at the usual FHS paths, `rodney start` downloads a generic
+    # Chromium that can't find its libraries on NixOS.
     installPhase = ''
       mkdir -p $out/bin
       cp rodney $out/bin/
       chmod +x $out/bin/rodney
+      wrapProgram $out/bin/rodney \
+        --set-default ROD_CHROME_BIN ${pkgs.lib.getExe pkgs.google-chrome}
     '';
   };
   # Close the visible-mode browser completely. `terminal-browser shutdown` only

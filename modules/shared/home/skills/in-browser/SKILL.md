@@ -216,5 +216,5 @@ Rodney has built-in accessibility audit features — run `rodney --help` for the
 
 ## Notes
 
-- Rodney uses the system Chrome. If Chrome isn't at `/usr/bin/google-chrome-stable`, check `rodney --help` for the browser path flag.
+- `rodney start` launches the Nix-packaged Google Chrome. Set `ROD_CHROME_BIN` to use another browser.
 - One `rodney start` per session — don't start twice without stopping first. In visible mode, one `terminal-browser open` + `rodney connect` per session likewise — don't reconnect over a live session.
