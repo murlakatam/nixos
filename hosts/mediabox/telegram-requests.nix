@@ -24,6 +24,7 @@
   #      with a season of over 30 episodes (skyhook lookup).
   #  12. /series on a series already in Sonarr: the same picker requests a missing season (tags the
   #      requester, so they get the "in Plex" message).
+  #  13. belarusianTitles: bot/titles.py puts Belarusian titles into notifications, replies and /status.
   searcharr = pkgs.python3Packages.buildPythonApplication rec {
     pname = "searcharr";
     version = "3.4.0";
@@ -61,6 +62,7 @@
     doInstallCheck = true;
     installCheckPhase = ''
       python tests/test_seasons.py
+      python tests/test_titles.py
     '';
   };
 
@@ -140,6 +142,10 @@
       import json
       searcharr_users = json.loads(${builtins.toJSON (builtins.toJSON cfg.users)})
     ''}
+    ${lib.optionalString cfg.belarusianTitles.enable ''
+      searcharr_ai_socket = "/run/ai-ask.sock"
+      searcharr_baravik_db = "/var/lib/baravik-index/index.sqlite"
+    ''}
     ${lib.optionalString notify.enable ''
       searcharr_notify_chat_id = ${toString notify.chatId}
       searcharr_notify_secret = _cred("webhook-secret")
@@ -203,6 +209,9 @@ in {
       the Telegram command menu, set at every start (setMyCommands, same texts as /help):
       series/movie/status/help for all chats and groups, plus users in each admin's private chat.
       Failures are only logged'';
+    belarusianTitles.enable = lib.mkEnableOption ''
+      Belarusian titles (original in brackets) in notifications, request replies and /status, from the
+      Baravik index, else from ai-ask (ai-ask.nix)'';
     declarative.enable = lib.mkEnableOption ''
       declarative mode: users (and admins) come only from local.searcharr.users, and requests are
       read from the searcharr-<telegram id> tags in Radarr/Sonarr instead of the database. The
@@ -299,7 +308,8 @@ in {
         ProtectHostname = true;
         ProtectProc = "invisible";
         ProcSubset = "pid";
-        RestrictAddressFamilies = ["AF_INET" "AF_INET6"];
+        RestrictAddressFamilies = ["AF_INET" "AF_INET6"] ++ lib.optional cfg.belarusianTitles.enable "AF_UNIX";
+        SupplementaryGroups = lib.optional cfg.belarusianTitles.enable "ai-ask";
         RestrictNamespaces = true;
         RestrictRealtime = true;
         RestrictSUIDSGID = true;

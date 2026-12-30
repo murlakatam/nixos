@@ -47,6 +47,7 @@
   # Telegram request bot (Searcharr). IDs are not secret. Add Olga's ID here when known.
   local.searcharr = {
     enable = true;
+    belarusianTitles.enable = true;
     allowedUserIds = [
       680033455 # Eugene
       657340029 # Olga
