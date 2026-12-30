@@ -8,7 +8,7 @@
 # dotfiles.claude-code.enable writes CLAUDE.md and contributes to ai.permissions.*
 # and ai.claudeCode.{settings,extraEnv}. Those reach settings.json through the host's
 # writer (dotfiles.ai-permissions.enable, or a host's own writer reading the same options).
-# The generic sections sit at orders 100-150; hosts add theirs (e.g. order 300) or
+# The generic sections sit at orders 100-160; hosts add theirs (e.g. order 300) or
 # switch one off with `ai.claudeCode.memory.sections.<name>.enable = false`.
 {
   config,
@@ -40,7 +40,7 @@
       order = lib.mkDefault (100 + 10 * i);
       text = lib.mkDefault (builtins.readFile (./memory + "/${name}.md"));
     };
-  }) ["core-principles" "small-changes" "think-before-coding" "simplicity-first" "surgical-changes" "goal-driven-execution"];
+  }) ["core-principles" "small-changes" "think-before-coding" "simplicity-first" "surgical-changes" "goal-driven-execution" "shell"];
 
   # Desktop popup. No-op inside herdr / the Herdr app (they toast), without a
   # display (headless), and it never fails the hook.
