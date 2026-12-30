@@ -252,7 +252,7 @@ index db582d5..8ff88f0 100644
          await query.message.reply_text(translate("added", title=r["title"]))
          await query.message.delete()
 diff --git a/bot/callbacks/sonarr_callbacks.py b/bot/callbacks/sonarr_callbacks.py
-index b5877f7..deee60f 100644
+index b5877f7..00d0770 100644
 --- a/bot/callbacks/sonarr_callbacks.py
 +++ b/bot/callbacks/sonarr_callbacks.py
 @@ -5,7 +5,7 @@ Sonarr-Specific Callback Handlers
@@ -264,10 +264,12 @@ index b5877f7..deee60f 100644
  from bot.utils.formatting import prepare_response
  from bot.utils.text import translate
  from bot.utils.log import set_up_logger
-@@ -52,8 +52,17 @@ async def handle_sonarr_callback(update, context, bot, convo, cid, i, op, op_fla
+@@ -52,8 +52,19 @@ async def handle_sonarr_callback(update, context, bot, convo, cid, i, op, op_fla
      # Handle operations
      if op == "add":
          await handle_add_series(update, context, bot, convo, cid, i, op_flags)
++    elif op == "have":  # NIX PATCH: a ticked season, say why nothing happens
++        await query.answer(translate("already_added_button"))
 +    elif op == "season":  # NIX PATCH
 +        await handle_season_request(update, context, bot, convo, cid, i, op_flags["sn"])
      elif op == "prev" or op == "next":
@@ -283,7 +285,7 @@ index b5877f7..deee60f 100644
      elif op == "cancel" or op == "done":
          await handle_cancel(update, context, convo, cid, i, op)
      else:
-@@ -61,6 +70,42 @@ async def handle_sonarr_callback(update, context, bot, convo, cid, i, op, op_fla
+@@ -61,6 +72,42 @@ async def handle_sonarr_callback(update, context, bot, convo, cid, i, op, op_fla
          await query.answer()
  
  
@@ -326,7 +328,7 @@ index b5877f7..deee60f 100644
  async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
      """Handle adding a series to Sonarr.
      
-@@ -79,6 +124,10 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
+@@ -79,6 +126,10 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
      # Get the series result
      r = convo["results"][i]
      
@@ -337,7 +339,7 @@ index b5877f7..deee60f 100644
      # If we have flags, process them first
      if op_flags:
          for k, v in op_flags.items():
-@@ -183,6 +232,9 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
+@@ -183,6 +234,9 @@ async def handle_add_series(update, context, bot, convo, cid, i, op_flags):
      
      # Step 7: Handle the result
      if added:
@@ -1902,7 +1904,7 @@ index d241c37..d523760 100644
  DBLOCK = Lock()
  
 diff --git a/bot/utils/formatting.py b/bot/utils/formatting.py
-index 73c6824..c0858da 100644
+index 73c6824..2325119 100644
 --- a/bot/utils/formatting.py
 +++ b/bot/utils/formatting.py
 @@ -7,6 +7,7 @@ https://github.com/toddrob99/searcharr
@@ -1945,7 +1947,7 @@ index 73c6824..c0858da 100644
 +                InlineKeyboardButton(
 +                    ("✓ " if done else "")
 +                    + (translate("more_button") if label == "more" else translate("all_seasons") if label == "all" else label),
-+                    callback_data=f"{cid}^^^{i}^^^noop"
++                    callback_data=f"{cid}^^^{i}^^^have"
 +                    if done
 +                    else f"{cid}^^^{i}^^^{'seasons' if flag.startswith('pg=') else season_op}^^^{flag}",
 +                )
