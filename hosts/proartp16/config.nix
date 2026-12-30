@@ -51,6 +51,8 @@ in {
 
   # Enable networking
   networking.networkmanager.enable = true;
+  # Power saving stalled Tailscale's control connection (long-poll timeouts, shown offline).
+  networking.networkmanager.wifi.powersave = false;
   networking.hostName = host;
 
   time.timeZone = "Australia/Sydney";
