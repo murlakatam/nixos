@@ -2060,7 +2060,7 @@ index 8a4845c..0cdf0d4 100644
  
 diff --git a/lang/be-by.yml b/lang/be-by.yml
 new file mode 100644
-index 0000000..f29d355
+index 0000000..56dc22a
 --- /dev/null
 +++ b/lang/be-by.yml
 @@ -0,0 +1,101 @@
@@ -2115,9 +2115,9 @@ index 0000000..f29d355
 +already_added_button: Ужо дададзена!
 +cancel_search_button: Скасаваць пошук
 +more_button: Яшчэ >
-+season_requested: "Запытаны сезон {season}: {title}!"
-+all_seasons_requested: "Запытаны ўсе сезоны: {title}!"
-+season_search_failed: "{title}: запыт прыняты, але пошук не запусціўся. Напішыце адміністратару."
++season_requested: "Замоўлены сезон {season}: {title}!"
++all_seasons_requested: "Замоўлены ўсе сезоны: {title}!"
++season_search_failed: "{title}: замова прынятая, але пошук не запусціўся. Напішыце адміністратару."
 +add_series_anime_button: Дадаць серыял як Аніме!
 +unexpected_error: Нешта пайшло не так!
 +remove_user_button: Выдаліць
@@ -2137,8 +2137,8 @@ index 0000000..f29d355
 +notify_download_failed: "{user}, не атрымалася спампаваць {title}. Паспрабую знайсці іншую раздачу."
 +notify_manual_import: "{user}, {title} спампавана, але не трапіла ў Plex: патрэбна дапамога адміністратара."
 +help_status: Выкарыстоўвайце {commands}, каб паглядзець, што спампоўваецца і што ўжо ў Plex.
-+status_header: "<b>Стан запытаў</b>"
-+status_empty: Пакуль няма запытаў. Дадайце фільм ці серыял, і тут з'явіцца іх стан.
++status_header: "<b>Стан замоваў</b>"
++status_empty: Пакуль няма замоваў. Дадайце фільм ці серыял, і тут з'явіцца іх стан.
 +status_downloading: "<b>Спампоўваецца</b>"
 +status_searching: "<b>Дададзена ў сістэму, шукаю</b>"
 +status_ready: "<b>Ужо ў Plex</b>"
