@@ -116,6 +116,8 @@ in {
     };
   };
   dotfiles.dev-tools.enable = true;
+  programs.git.lfs.enable = true;
+  home.packages = [pkgs.android-tools]; # adb
   dotfiles.meeting-recorder = {
     enable = true;
     whisper.acceleration = "vulkan";
