@@ -39,11 +39,14 @@ MAX_COMMENT = 4000  # characters; the comment box has the same maxlength
 MAX_COMMENTS = 200  # per page
 MAX_REPLY = 1000
 MAX_SECTION = 100
+MAX_STAR = 200
+MAX_STARS = 200
 STATUSES = ("working", "done", "question")
 UUID_PATH = re.compile(r"/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 BOX_PATH = re.compile(UUID_PATH.pattern + "/comment")
 FRAMED_PATH = re.compile(UUID_PATH.pattern + "/framed")
 THREAD_PATH = re.compile(UUID_PATH.pattern + "/thread")
+STARS_PATH = re.compile(UUID_PATH.pattern + "/stars")
 SEND_PATH = re.compile(UUID_PATH.pattern + r"/comments(?:\?section=([^&]*))?")
 REPLY_PATH = re.compile(UUID_PATH.pattern + r"/comments/([0-9]{1,9})\?status=(\w*)")
 COMMENTS_PATH = re.compile(UUID_PATH.pattern + r"/comments(?:\?after=([0-9]{1,9}))?")
@@ -65,6 +68,7 @@ const form = $("form"), frame = $("iframe"), state = $("output"), list = $("#lis
 const auth = () => ({Authorization: "Bearer " + location.hash.slice(1)});
 const add = (tag, text) => list.appendChild(document.createElement(tag)).textContent = text;
 let shown, timer, closed = 0;
+frame.addEventListener("load", () => { try { frame.contentWindow.postMessage({type: "stars", picks: JSON.parse(starCache)}, "*"); } catch {} });
 
 async function loadPage() {
   frame.src = framed;
@@ -75,6 +79,21 @@ async function loadPage() {
   form.section.hidden = form.section.length < 2;
 }
 
+let starCache = "[]";
+async function loadStars() {
+  const r = await fetch(page + "/stars", {headers: auth()});
+  if (!r.ok) return;
+  const raw = await r.text();
+  if (raw === starCache) return;
+  starCache = raw;
+  frame.contentWindow.postMessage({type: "stars", picks: JSON.parse(raw)}, "*");
+}
+async function toggleStar(pick) {
+  const r = await fetch(page + "/stars", {method: "PUT", body: pick, headers: {"Content-Type": "text/plain", ...auth()}});
+  if (!r.ok) return;
+  starCache = await r.text();
+  frame.contentWindow.postMessage({type: "stars", picks: JSON.parse(starCache)}, "*");
+}
 async function loadComments() {
   const r = await fetch(page + "/thread", {headers: auth()}), raw = await r.text();
   if (!r.ok) throw new Error(raw);
@@ -119,7 +138,9 @@ form.onsubmit = async (e) => {
 // the user's finger) and not within 5 s of the last one (so it can't get in the way of commenting). Cancel has the focus,
 // and Open comes a second later (so a double click can't hit it). No user:password@, which can pass for the host.
 onmessage = (e) => {
-  if (e.source !== frame.contentWindow || dialog.open || !navigator.userActivation.isActive) return;
+  if (e.source !== frame.contentWindow) return;
+  if (e.data && e.data.type === "star" && typeof e.data.pick === "string") { toggleStar(e.data.pick).catch(() => {}); return; }
+  if (dialog.open || !navigator.userActivation.isActive) return;
   if (document.activeElement !== frame || Date.now() - closed < 5000) return;
   let url;
   try { url = new URL(e.data.link); } catch { return; }
@@ -134,8 +155,8 @@ onmessage = (e) => {
 dialog.onclose = () => { closed = Date.now(); };
 go.onclick = $("#cancel").onclick = () => dialog.close();
 
-loadPage().then(loadComments).catch((err) => { state.textContent = "Can't load the comments: " + err.message; });
-setInterval(() => document.hidden || loadComments().catch(() => {}), 15000);
+loadPage().then(() => Promise.all([loadComments(), loadStars()])).catch((err) => { state.textContent = "Can't load the comments: " + err.message; });
+setInterval(() => { if (document.hidden) return; loadComments().catch(() => {}); loadStars().catch(() => {}); }, 15000);
 """
 BOX = f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Comment</title>
@@ -255,6 +276,23 @@ def add_reply(page, n, status, text):
         return save(page + ".replies", json.dumps(replies(page) | {n: {"status": status, "reply": text}}).encode())
 
 
+def stars(page):
+    try:
+        with open(os.path.join(DATA, page + ".stars"), "rb") as f:
+            v = json.load(f)
+            return v if isinstance(v, list) else []
+    except FileNotFoundError:
+        return []
+
+
+def toggle_star(page, pick):
+    with WRITE:
+        got = [s for s in stars(page) if isinstance(s, str)]
+        got.remove(pick) if pick in got else got.append(pick)
+        got = got[:MAX_STARS]
+        return got if save(page + ".stars", json.dumps(got, ensure_ascii=False).encode()) else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "artifactory"
     sys_version = ""
@@ -287,6 +325,10 @@ class Handler(BaseHTTPRequestHandler):
             answers = replies(m.group(1))
             thread = [c | answers.get(str(c["n"]), {}) for c in map(json.loads, comments(m.group(1)))]
             return self.send(200, json.dumps(thread).encode(), "application/json")
+        if m := STARS_PATH.fullmatch(self.path):
+            if not self.allowed(m.group(1), "comment-key"):
+                return self.send(403, b"wrong comment link\n")
+            return self.send(200, json.dumps(stars(m.group(1)), ensure_ascii=False).encode(), "application/json")
         m = BOX_PATH.fullmatch(self.path)
         if m and os.path.exists(os.path.join(DATA, m.group(1) + ".comment-key")):
             return self.send(200, BOX, "text/html; charset=utf-8", BOX_CSP)
@@ -315,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
         m = SEND_PATH.fullmatch(self.path)
         if m and self.command == "POST":
             return self.comment(m.group(1), unquote(m.group(2) or "").strip()[:MAX_SECTION], body)
+        m = STARS_PATH.fullmatch(self.path)
+        if m and self.command == "PUT":
+            return self.star(m.group(1), body)
         m = REPLY_PATH.fullmatch(self.path)
         if m and self.command == "PUT":
             return self.reply(*m.groups(), body)
@@ -380,6 +425,19 @@ class Handler(BaseHTTPRequestHandler):
         if not add_reply(page, str(n), status, text):
             return self.send(507, b"artifactory is full\n")
         self.send(200, b"ok\n")
+
+    def star(self, page, body):
+        if not self.allowed(page, "comment-key"):
+            return self.send(403, b"wrong comment link\n")
+        text = self.text(body)
+        if not text:
+            return self.send(400, b"empty, incomplete or not UTF-8\n")
+        if len(text) > MAX_STAR:
+            return self.send(413, b"too long\n")
+        got = toggle_star(page, text)
+        if got is None:
+            return self.send(507, b"artifactory is full\n")
+        self.send(200, json.dumps(got, ensure_ascii=False).encode(), "application/json")
 
     def log_message(self, fmt, *args):  # unix socket: no client address; journald adds the time
         sys.stderr.write((fmt % args) + "\n")

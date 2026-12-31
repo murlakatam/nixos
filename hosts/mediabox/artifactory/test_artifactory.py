@@ -151,6 +151,29 @@ assert json.loads(req("GET", fpath + "/comments?after=2", key=fb["edit_key"])[2]
 # The framed page is the page and our link script, as locked down as the page (req checks); the plain URL has no script.
 assert req("GET", fpath + "/framed")[::2] == (200, new + artifactory.LINKS) and req("GET", fpath)[2] == new
 assert req("GET", "/00000000-0000-4000-8000-000000000000/framed")[0] == 404
+
+# Stars: anyone with the comment key can toggle; they are shared per page and need no confirmation.
+def gstars(key=ckey):
+    status, ctype, got = req("GET", fpath + "/stars", key=key)
+    return json.loads(got) if (status, ctype) == (200, "application/json") else status
+def star(body, key=ckey):
+    status, ctype, got = req("PUT", fpath + "/stars", body, "text/plain", key=key)
+    return json.loads(got) if (status, ctype) == (200, "application/json") else status
+for bad in (None, "x", fb["edit_key"], key):
+    assert gstars(bad) == 403, bad
+    assert star(b"Tue 5 #1", bad) == 403, bad
+assert gstars() == []
+assert [star(b) for b in (b"", b" \n", b"\xff", b"x" * (artifactory.MAX_STAR + 1))] == [400, 400, 400, 413]
+assert star(b"Tue 5 #1") == ["Tue 5 #1"]
+assert star(b"Thu 7 #1") == ["Tue 5 #1", "Thu 7 #1"]
+assert star(b"Tue 5 #1") == ["Thu 7 #1"]  # toggle off
+assert gstars() == ["Thu 7 #1"]
+assert req("GET", path + "/stars", key=ckey)[0] == 403  # plain page (no comment key) has no stars
+artifactory.MAX_STARS = 2
+assert star(b"Tue 5 #1") == ["Thu 7 #1", "Tue 5 #1"]
+assert star(b"Wed 6 #2") == ["Thu 7 #1", "Tue 5 #1"]  # at the limit: the new pick is not added
+artifactory.MAX_STARS = 200
+
 assert comment(b"4") == 507
 artifactory.MAX_COMMENTS = 4
 files = set(os.listdir(f"{d}/data")) - {"upload.tmp"}
